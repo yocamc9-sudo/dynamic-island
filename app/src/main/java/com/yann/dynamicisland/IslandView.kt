@@ -56,7 +56,7 @@ class IslandView(private val ctx: Context) {
     private var previewing = false
     private var animator: ValueAnimator? = null
 
-    private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private var wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val handler = Handler(Looper.getMainLooper())
 
     private fun prio(k: IslandKind) = when (k) {
@@ -264,6 +264,12 @@ class IslandView(private val ctx: Context) {
             return false
         }
 
+        override fun onLongPress(e: MotionEvent) {
+            if (state == State.COLLAPSED) {
+                (idleItem ?: cur)?.let { bind(it); openFull() }
+            }
+        }
+
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (skipConfirm) {
                 skipConfirm = false
@@ -367,6 +373,15 @@ class IslandView(private val ctx: Context) {
 
     fun show() {
         if (added) return
+        // Pakai jendela aksesibilitas (di atas status bar) kalau layanannya aktif, supaya pill bisa diketuk
+        val acc = IslandAccessibilityService.instance
+        if (acc != null) {
+            wm = acc.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            params.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        }
         wm.addView(root, params)
         added = true
     }

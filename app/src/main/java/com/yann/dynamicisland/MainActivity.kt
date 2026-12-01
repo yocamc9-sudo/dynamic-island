@@ -40,6 +40,9 @@ class MainActivity : Activity() {
         layout.addView(button("2. Izinkan Akses Notifikasi") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
+        layout.addView(button("3. Aktifkan Aksesibilitas (supaya pill bisa diketuk)") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        })
         layout.addView(button("Tes Notifikasi") { IslandNotificationListener.instance?.showDemo() })
         layout.addView(button("Tes Telepon") { IslandNotificationListener.instance?.showDemoCall() })
         layout.addView(button("Tes Timer") { IslandNotificationListener.instance?.showDemoTimer() })
@@ -110,7 +113,11 @@ class MainActivity : Activity() {
         val overlayOk = Settings.canDrawOverlays(this)
         val notifOk = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
             ?.contains(packageName) == true
-        status.text = "Overlay: ${if (overlayOk) "aktif" else "belum diizinkan"}\nAkses notifikasi: ${if (notifOk) "aktif" else "belum diizinkan"}"
+        val accOk = Settings.Secure.getString(contentResolver, "enabled_accessibility_services")
+            ?.contains(packageName) == true
+        status.text = "Overlay: ${if (overlayOk) "aktif" else "belum diizinkan"}\n" +
+            "Akses notifikasi: ${if (notifOk) "aktif" else "belum diizinkan"}\n" +
+            "Aksesibilitas (pill bisa diketuk): ${if (accOk) "aktif" else "belum aktif"}"
         IslandNotificationListener.instance?.ensureIsland()
     }
 }

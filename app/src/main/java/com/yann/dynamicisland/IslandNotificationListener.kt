@@ -32,9 +32,25 @@ class IslandNotificationListener : NotificationListenerService() {
     // ---------------- Siklus hidup ----------------
 
     fun ensureIsland() {
-        if (island == null && Settings.canDrawOverlays(this)) {
+        if (island == null && (Settings.canDrawOverlays(this) || IslandAccessibilityService.instance != null)) {
             island = IslandView(this).also { it.show() }
         }
+    }
+
+    /** Ambil timer / rekam / telepon yang sudah berjalan sebelum layanan tersambung. */
+    private fun loadActive() {
+        try {
+            activeNotifications?.forEach { if (it.packageName != packageName) idleFrom(it) }
+        } catch (e: Exception) {}
+    }
+
+    /** Dipanggil saat layanan aksesibilitas aktif / mati: gambar ulang pill di jendela yang sesuai. */
+    fun rebuildIsland() {
+        island?.hide()
+        island = null
+        ensureIsland()
+        loadActive()
+        music?.let { it.stop(); it.start() }
     }
 
     fun applySettings() {
@@ -45,9 +61,7 @@ class IslandNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         instance = this
         ensureIsland()
-        try {
-            activeNotifications?.forEach { if (it.packageName != packageName) idleFrom(it) }
-        } catch (e: Exception) {}
+        loadActive()
         music = MusicWatcher(this, ComponentName(this, IslandNotificationListener::class.java)) { s, changed ->
             onMusic(s, changed)
         }.also { it.start() }
