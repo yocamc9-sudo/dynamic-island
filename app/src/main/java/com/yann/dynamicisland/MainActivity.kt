@@ -43,15 +43,19 @@ class MainActivity : Activity() {
         layout.addView(button("Tes Notifikasi") { IslandNotificationListener.instance?.showDemo() })
         layout.addView(button("Tes Telepon") { IslandNotificationListener.instance?.showDemoCall() })
 
-        layout.addView(TextView(this).apply {
-            text = "\nPengaturan Ukuran"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-        })
-        slider(layout, "Lebar pill", Prefs.W, 60, 200, "dp")
-        slider(layout, "Tinggi pill", Prefs.H, 20, 60, "dp")
-        slider(layout, "Jarak dari atas", Prefs.TOP, 0, 60, "dp")
-        slider(layout, "Lebar popup", Prefs.EW, 260, 400, "dp")
-        slider(layout, "Lama tampil banner", Prefs.SHOW, 2, 10, "detik")
+        layout.addView(header("\nPill kecil"))
+        slider(layout, "Lebar pill", Prefs.W, 60, 200, "dp", false)
+        slider(layout, "Tinggi pill", Prefs.H, 20, 60, "dp", false)
+        slider(layout, "Jarak dari atas", Prefs.TOP, 0, 60, "dp", false)
+
+        layout.addView(header("\nPopup persegi panjang (balas / kontrol musik)"))
+        layout.addView(TextView(this).apply { text = "Geser slider di bawah untuk lihat contoh popup. Tap popup untuk menutup." })
+        slider(layout, "Lebar popup", Prefs.EW, 260, 400, "dp", true)
+        slider(layout, "Tinggi popup minimal", Prefs.PH, 80, 300, "dp", true)
+        slider(layout, "Kebulatan sudut", Prefs.RAD, 8, 50, "dp", true)
+
+        layout.addView(header("\nLainnya"))
+        slider(layout, "Lama tampil banner", Prefs.SHOW, 2, 10, "detik", false)
         layout.addView(button("Reset pengaturan") {
             Prefs.reset(this)
             IslandNotificationListener.instance?.applySettings()
@@ -61,12 +65,20 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(layout) })
     }
 
+    private fun header(t: String) = TextView(this).apply {
+        text = t
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+    }
+
     private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label
         setOnClickListener { onClick() }
     }
 
-    private fun slider(parent: LinearLayout, label: String, key: String, minV: Int, maxV: Int, unit: String) {
+    private fun slider(
+        parent: LinearLayout, label: String, key: String,
+        minV: Int, maxV: Int, unit: String, preview: Boolean
+    ) {
         val tv = TextView(this).apply { setPadding(0, 24, 0, 0) }
         val sb = SeekBar(this).apply {
             min = minV
@@ -79,7 +91,8 @@ class MainActivity : Activity() {
                 refresh()
                 if (fromUser) {
                     Prefs.set(this@MainActivity, key, p)
-                    IslandNotificationListener.instance?.applySettings()
+                    val l = IslandNotificationListener.instance
+                    if (preview) l?.previewPopup() else l?.applySettings()
                 }
             }
             override fun onStartTrackingTouch(s: SeekBar) {}

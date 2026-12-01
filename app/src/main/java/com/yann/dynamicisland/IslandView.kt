@@ -48,6 +48,7 @@ class IslandView(private val ctx: Context) {
     private var idleItem: IslandItem? = null     // item cadangan (musik)
     private var pendingItem: IslandItem? = null  // notifikasi yang datang saat popup terbuka
     private var added = false
+    private var previewing = false
     private var animator: ValueAnimator? = null
 
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -63,6 +64,8 @@ class IslandView(private val ctx: Context) {
     private val expandedW get() = dp(Prefs.get(ctx, Prefs.EW))
     private val showMillis get() = Prefs.get(ctx, Prefs.SHOW) * 1000L
     private val bannerH = dp(76)
+    private val radius get() = dp(Prefs.get(ctx, Prefs.RAD)).toFloat()
+    private val minPopupH get() = dp(Prefs.get(ctx, Prefs.PH))
 
     private val bg = GradientDrawable().apply {
         setColor(Color.BLACK)
@@ -75,7 +78,7 @@ class IslandView(private val ctx: Context) {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         setTypeface(typeface, Typeface.BOLD)
         gravity = Gravity.CENTER
-        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setPadding(dp(6), dp(8), dp(6), dp(8))
         background = GradientDrawable().apply { setColor(color); cornerRadius = dp(20).toFloat() }
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             .apply { setMargins(dp(3), 0, dp(3), 0) }
@@ -108,11 +111,16 @@ class IslandView(private val ctx: Context) {
         addView(title)
         addView(body)
     }
+    private val waveHead = WaveView(ctx).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(24), dp(20)).apply { leftMargin = dp(8) }
+        visibility = View.GONE
+    }
     private val header = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         addView(icon)
         addView(texts)
+        addView(waveHead)
     }
 
     // ---------- Bagian popup (balas + tombol) ----------
@@ -152,6 +160,23 @@ class IslandView(private val ctx: Context) {
         addView(replyRow)
         addView(actionRow)
     }
+    // ---------- Isi pill kecil saat musik aktif: foto lagu (kiri) + gelombang (kanan) ----------
+    private val miniCover = ImageView(ctx).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        background = GradientDrawable().apply { setColor(Color.DKGRAY); cornerRadius = dp(6).toFloat() }
+        clipToOutline = true
+    }
+    private val miniWave = WaveView(ctx)
+    private val mini = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(10), 0, dp(12), 0)
+        alpha = 0f
+        addView(miniCover)
+        addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        addView(miniWave)
+    }
+
     private val content = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_VERTICAL
@@ -179,15 +204,27 @@ class IslandView(private val ctx: Context) {
             collapse()
             return true
         }
+
+        // Geser ke atas = kembali jadi pill biasa
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            val dy = if (e1 != null) e1.y - e2.y else dp(100).toFloat()
+            if (state != State.COLLAPSED && vy < -700f && dy > dp(24)) {
+                collapse()
+                return true
+            }
+            return false
+        }
     })
 
     private val root = FrameLayout(ctx).apply {
         background = bg
+        addView(mini, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         addView(content, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setOnTouchListener { _, ev ->
             if (ev.action == MotionEvent.ACTION_OUTSIDE) {
-                if (state == State.FULL) collapse()
+                if (state == State.FULL && !previewing) collapse()
                 true
             } else gestures.onTouchEvent(ev)
         }
@@ -215,6 +252,8 @@ class IslandView(private val ctx: Context) {
 
     private val collapseRunnable = Runnable { collapse() }
 
+    init { applyMiniSizes() }
+
     // ====================== API publik ======================
 
     fun show() {
@@ -232,6 +271,7 @@ class IslandView(private val ctx: Context) {
         }
         state = State.COLLAPSED
         cur = null; idleItem = null; pendingItem = null
+        previewing = false
     }
 
     /** Terapkan ulang ukuran/posisi dari pengaturan (live preview). */
@@ -239,14 +279,34 @@ class IslandView(private val ctx: Context) {
         handler.post {
             if (!added) return@post
             params.y = dp(Prefs.get(ctx, Prefs.TOP))
-            if (state == State.COLLAPSED) {
-                params.width = collapsedW
-                params.height = collapsedH
-                bg.cornerRadius = min(params.height / 2f, dp(34).toFloat())
-            } else if (state == State.BANNER) {
-                params.width = expandedW
+            applyMiniSizes()
+            when (state) {
+                State.COLLAPSED -> { params.width = collapsedW; params.height = collapsedH }
+                State.BANNER -> params.width = expandedW
+                State.FULL -> { params.width = expandedW; params.height = fullHeight() }
             }
+            bg.cornerRadius = min(params.height / 2f, radius)
             wm.updateViewLayout(root, params)
+        }
+    }
+
+    /** Buka popup contoh untuk melihat hasil pengaturan ukuran (tap popup buat menutup). */
+    fun previewFull(item: IslandItem) {
+        handler.post {
+            show()
+            previewing = true
+            if (cur?.key != item.key || state == State.COLLAPSED) bind(item)
+            if (state == State.FULL) {
+                animator?.cancel()
+                params.width = expandedW
+                params.height = fullHeight()
+                bg.cornerRadius = min(params.height / 2f, radius)
+                content.alpha = 1f
+                mini.alpha = 0f
+                wm.updateViewLayout(root, params)
+            } else {
+                openFull()
+            }
         }
     }
 
@@ -273,6 +333,7 @@ class IslandView(private val ctx: Context) {
     fun setMusic(item: IslandItem?) {
         handler.post {
             idleItem = item
+            updateMini()
             if (item == null) {
                 if (cur?.key == MUSIC_KEY) {
                     cur = pendingItem
@@ -296,6 +357,7 @@ class IslandView(private val ctx: Context) {
         handler.post {
             if (pendingItem?.key == key) pendingItem = null
             if (idleItem?.key == key) idleItem = null
+            updateMini()
             if (cur?.key == key) {
                 cur = idleItem ?: pendingItem
                 if (state != State.COLLAPSED) collapse()
@@ -305,10 +367,27 @@ class IslandView(private val ctx: Context) {
 
     // ====================== Internal ======================
 
+    private fun applyMiniSizes() {
+        val c = max(dp(16), collapsedH - dp(12))
+        miniCover.layoutParams = LinearLayout.LayoutParams(c, c)
+        miniWave.layoutParams = LinearLayout.LayoutParams(dp(22), max(dp(10), collapsedH - dp(16)))
+    }
+
+    private fun updateMini() {
+        val m = idleItem
+        miniCover.setImageDrawable(m?.icon)
+        miniWave.playing = m?.playing == true
+        if (animator?.isRunning != true) {
+            mini.alpha = if (m != null && state == State.COLLAPSED) 1f else 0f
+        }
+    }
+
     private fun bind(item: IslandItem) {
         cur = item
         icon.setImageDrawable(item.icon)
         title.text = item.title
+        waveHead.visibility = if (item.kind == IslandKind.MUSIC) View.VISIBLE else View.GONE
+        waveHead.playing = item.playing
         body.text = item.text
         body.visibility = if (item.text.isBlank()) View.GONE else View.VISIBLE
         replyBox.setText("")
@@ -361,7 +440,7 @@ class IslandView(private val ctx: Context) {
         state = State.FULL
         body.maxLines = 3
         extra.visibility = View.VISIBLE
-        setFocusable(cur?.onReply != null)
+        setFocusable(cur?.onReply != null && !previewing)
         animateTo(expandedW, fullHeight())
     }
 
@@ -370,11 +449,12 @@ class IslandView(private val ctx: Context) {
             View.MeasureSpec.makeMeasureSpec(expandedW, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         )
-        return max(bannerH, content.measuredHeight)
+        return max(max(bannerH, content.measuredHeight), minPopupH)
     }
 
     private fun collapse() {
         handler.removeCallbacks(collapseRunnable)
+        previewing = false
         if (state == State.COLLAPSED) return
         hideKeyboard()
         state = State.COLLAPSED
@@ -383,6 +463,7 @@ class IslandView(private val ctx: Context) {
             extra.visibility = View.GONE
             cur = pendingItem ?: idleItem ?: cur
             pendingItem = null
+            updateMini()
         }
     }
 
@@ -403,7 +484,8 @@ class IslandView(private val ctx: Context) {
                 params.height = (fromH + (toH - fromH) * f).toInt()
                 content.alpha = if (showContent) startAlpha + (1f - startAlpha) * min(1f, f * 1.5f)
                 else startAlpha * max(0f, 1f - f * 2.5f)
-                bg.cornerRadius = min(params.height / 2f, dp(34).toFloat())
+                mini.alpha = if (idleItem != null) 1f - content.alpha else 0f
+                bg.cornerRadius = min(params.height / 2f, radius)
                 if (added) wm.updateViewLayout(root, params)
             }
             addListener(object : AnimatorListenerAdapter() {

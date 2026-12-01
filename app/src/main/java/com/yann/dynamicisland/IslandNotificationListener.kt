@@ -7,12 +7,18 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.PlaybackState
 import android.os.Build
+import android.os.SystemClock
 import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.widget.Toast
+import kotlin.math.max
+import kotlin.math.min
 
 class IslandNotificationListener : NotificationListenerService() {
 
@@ -188,19 +194,35 @@ class IslandNotificationListener : NotificationListenerService() {
         if (changed && s.playing) isl.present(item)
     }
 
+    private fun seekBy(c: MediaController, deltaMs: Long) {
+        val st = c.playbackState ?: return
+        var pos = st.position
+        if (st.state == PlaybackState.STATE_PLAYING) {
+            pos += ((SystemClock.elapsedRealtime() - st.lastPositionUpdateTime) * st.playbackSpeed).toLong()
+        }
+        var target = max(0L, pos + deltaMs)
+        val dur = c.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        if (dur > 0L) target = min(target, dur)
+        c.transportControls.seekTo(target)
+    }
+
     private fun musicItem(s: MusicState): IslandItem {
         val c = s.controller
         val icon: Drawable? = s.cover?.let { BitmapDrawable(resources, it) } ?: appIcon(s.pkg)
         val gray = Color.parseColor("#2C2C2E")
+        val accent = Color.parseColor("#0A84FF")
         return IslandItem(
             key = IslandView.MUSIC_KEY, kind = IslandKind.MUSIC, icon = icon,
             title = s.title, text = s.artist,
             onOpen = { launchApp(s.pkg) },
+            playing = s.playing,
             actions = listOf(
                 IslandAction("⏮", gray) { c.transportControls.skipToPrevious() },
-                IslandAction(if (s.playing) "⏸" else "▶", gray) {
+                IslandAction("−10s", gray) { seekBy(c, -10_000L) },
+                IslandAction(if (s.playing) "⏸" else "▶", accent) {
                     if (s.playing) c.transportControls.pause() else c.transportControls.play()
                 },
+                IslandAction("+10s", gray) { seekBy(c, 10_000L) },
                 IslandAction("⏭", gray) { c.transportControls.skipToNext() }
             )
         )
@@ -208,17 +230,23 @@ class IslandNotificationListener : NotificationListenerService() {
 
     // ---------------- Demo (tombol tes di app) ----------------
 
+    private fun demoItem() = IslandItem(
+        key = "demo", kind = IslandKind.NOTIF, icon = appIcon(packageName),
+        title = "Yann", text = "Halo! Ini tes pill Dynamic Island 🏝️",
+        onOpen = { toast("Buka aplikasi (tap 2x)") },
+        onReply = { toast("Terkirim: $it") },
+        onMarkRead = { toast("Ditandai dibaca") }
+    )
+
     fun showDemo() {
         ensureIsland()
-        island?.present(
-            IslandItem(
-                key = "demo", kind = IslandKind.NOTIF, icon = appIcon(packageName),
-                title = "Yann", text = "Halo! Ini tes pill Dynamic Island 🏝️",
-                onOpen = { toast("Buka aplikasi (tap 2x)") },
-                onReply = { toast("Terkirim: $it") },
-                onMarkRead = { toast("Ditandai dibaca") }
-            )
-        )
+        island?.present(demoItem())
+    }
+
+    /** Buka popup contoh (dipakai slider ukuran di app). */
+    fun previewPopup() {
+        ensureIsland()
+        island?.previewFull(demoItem())
     }
 
     fun showDemoCall() {

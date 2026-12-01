@@ -15,5 +15,6 @@ class IslandItem(
     val onOpen: () -> Unit,
     val onReply: ((String) -> Unit)? = null,
     val onMarkRead: (() -> Unit)? = null,
-    val actions: List<IslandAction> = emptyList()
+    val actions: List<IslandAction> = emptyList(),
+    val playing: Boolean = false
 )
