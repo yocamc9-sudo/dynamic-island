@@ -20,6 +20,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
@@ -48,7 +49,6 @@ class MainActivity : Activity() {
     private val pages = ArrayList<View>()
     private val badges = ArrayList<Pair<TextView, () -> Boolean>>()
     private var tab = -1
-    private var pulse: ValueAnimator? = null
 
     // ====================== Siklus hidup ======================
 
@@ -105,7 +105,6 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        pulse?.cancel()
         super.onDestroy()
     }
 
@@ -418,52 +417,66 @@ class MainActivity : Activity() {
 
     // ====================== Tab 3: Status bar ======================
 
-    private fun buildStatus(): View = page(center = true) {
-        val ring = View(this@MainActivity).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setStroke(dp(2), cOrange)
-                setColor(Color.TRANSPARENT)
+    private fun LinearLayout.toggle(label: String, key: String) {
+        val sw = Switch(this@MainActivity).apply {
+            isChecked = Prefs.get(this@MainActivity, key) == 1
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(cGreen, cCard2)
+            )
+            thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            setOnCheckedChangeListener { _, on ->
+                Prefs.set(this@MainActivity, key, if (on) 1 else 0)
+                IslandNotificationListener.instance?.applySettings()
             }
         }
-        val disc = FrameLayout(this@MainActivity).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(cCard)
-            }
-            addView(ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_nav_status)
-                setColorFilter(cOrange)
-            }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
-        }
-        val stack = FrameLayout(this@MainActivity).apply {
-            addView(ring, FrameLayout.LayoutParams(dp(100), dp(100), Gravity.CENTER))
-            addView(disc, FrameLayout.LayoutParams(dp(100), dp(100), Gravity.CENTER))
-        }
-        addView(stack, LinearLayout.LayoutParams(dp(150), dp(150)))
-
-        addView(tv("SEGERA HADIR", 12f, cOrange, true).apply {
-            letterSpacing = 0.15f
-            setPadding(dp(12), dp(5), dp(12), dp(5))
-            background = roundBg(alphaOf(cOrange, 0x2E), 14)
-        }, LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(8) })
-        addView(tv("Coming Soon", 32f, Color.WHITE, true).apply { setPadding(0, dp(14), 0, dp(8)) })
-        addView(tv("Kustomisasi status bar lagi dikerjakan. Tunggu update berikutnya ya!", 14f, cGray).apply {
-            gravity = Gravity.CENTER
-            setLineSpacing(0f, 1.2f)
-            setPadding(dp(24), 0, dp(24), 0)
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+            addView(tv(label, 15f, Color.WHITE), LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(sw)
         })
+    }
 
-        pulse = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1800L
-            repeatCount = ValueAnimator.INFINITE
-            addUpdateListener {
-                val f = it.animatedValue as Float
-                ring.scaleX = 1f + 0.4f * f
-                ring.scaleY = 1f + 0.4f * f
-                ring.alpha = 1f - f
-            }
-            start()
+    private fun buildStatus(): View = page {
+        header("Status Bar", "Jam, sinyal, baterai, dan mode jangan ganggu ala iPhone. Posisi tiap bagian bisa diatur sendiri.")
+
+        card {
+            section("Tampilan")
+            toggle("Tampilkan status bar", Prefs.SB_ON)
+            toggle("Tampil di mode lanskap", Prefs.SB_LAND)
+            toggle("Persen baterai", Prefs.SB_PCT)
+            toggle("Warna otomatis (putih / hitam)", Prefs.SB_AUTO)
+            slider("Ukuran", Prefs.SB_SCALE, 70, 140, "%", false)
+        }
+        card {
+            section("Jam")
+            slider("Jarak dari kiri", Prefs.SB_CX, 0, 250, "dp", false)
+            slider("Jarak dari atas", Prefs.SB_CY, 0, 80, "dp", false)
+        }
+        card {
+            section("Sinyal")
+            slider("Jarak dari kanan", Prefs.SB_SX, 0, 250, "dp", false)
+            slider("Jarak dari atas", Prefs.SB_SY, 0, 80, "dp", false)
+        }
+        card {
+            section("Baterai")
+            slider("Jarak dari kanan", Prefs.SB_BX, 0, 250, "dp", false)
+            slider("Jarak dari atas", Prefs.SB_BY, 0, 80, "dp", false)
+        }
+        card {
+            section("Catatan")
+            addView(tv(
+                "Status bar ini digambar di atas status bar asli, jadi aktifkan Aksesibilitas (tab Utama) supaya tampil di atasnya. " +
+                    "Warna otomatis butuh Android 11+ dan aksesibilitas yang dimatikan lalu dinyalakan lagi setelah update. " +
+                    "Kalau pill menyentuh jam, sinyal, atau baterai, bagian itu otomatis blur supaya tidak bertumpuk. " +
+                    "Hijau = sedang dicas, merah = 20% ke bawah.",
+                13f, cGray
+            ).apply {
+                setPadding(0, dp(6), 0, 0)
+                setLineSpacing(0f, 1.2f)
+            })
         }
     }
 

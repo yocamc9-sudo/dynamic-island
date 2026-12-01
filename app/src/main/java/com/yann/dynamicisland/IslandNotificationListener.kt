@@ -29,15 +29,25 @@ class IslandNotificationListener : NotificationListenerService() {
     }
 
     private var island: IslandView? = null
+    private var statusBar: StatusBarOverlay? = null
     private var music: MusicWatcher? = null
 
     // ---------------- Siklus hidup ----------------
 
     fun ensureIsland() {
         if (island == null && (Settings.canDrawOverlays(this) || IslandAccessibilityService.instance != null)) {
-            island = IslandView(this).also { it.show() }
+            island = IslandView(this).also {
+                it.onBounds = { l, t, r, b -> statusBar?.setIslandRect(l, t, r, b) }
+                it.show()
+            }
+        }
+        if (statusBar == null && (Settings.canDrawOverlays(this) || IslandAccessibilityService.instance != null)) {
+            statusBar = StatusBarOverlay(this).also { it.show() }
         }
     }
+
+    /** Dipanggil layanan aksesibilitas saat jendela berganti: baca ulang warna latar status bar. */
+    fun statusBarSample() { statusBar?.requestSample(false) }
 
     /** Ambil timer / rekam / telepon yang sudah berjalan sebelum layanan tersambung. */
     private fun loadActive() {
@@ -48,6 +58,8 @@ class IslandNotificationListener : NotificationListenerService() {
 
     /** Dipanggil saat layanan aksesibilitas aktif / mati: gambar ulang pill di jendela yang sesuai. */
     fun rebuildIsland() {
+        statusBar?.hide()
+        statusBar = null
         island?.hide()
         island = null
         ensureIsland()
@@ -58,6 +70,7 @@ class IslandNotificationListener : NotificationListenerService() {
     fun applySettings() {
         ensureIsland()
         island?.applySettings()
+        statusBar?.applySettings()
     }
 
     override fun onListenerConnected() {
@@ -74,6 +87,8 @@ class IslandNotificationListener : NotificationListenerService() {
         mainHandler.removeCallbacks(loopRunner)
         music?.stop()
         music = null
+        statusBar?.hide()
+        statusBar = null
         island?.hide()
         island = null
         instance = null
@@ -81,6 +96,8 @@ class IslandNotificationListener : NotificationListenerService() {
 
     override fun onDestroy() {
         music?.stop()
+        statusBar?.hide()
+        statusBar = null
         island?.hide()
         island = null
         instance = null
@@ -122,10 +139,16 @@ class IslandNotificationListener : NotificationListenerService() {
         if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
         if (title == null) return
 
+        // Notifikasi yang sama persis (judul + isi) tidak ditampilkan lagi
+        val sig = "$title|$text"
+        if (shownSig[sbn.key] == sig) return
+        shownSig[sbn.key] = sig
+        if (shownSig.size > 200) shownSig.remove(shownSig.keys.first())
+
         // Notifikasi biasa (WhatsApp dll): banner dulu, kotak balas baru muncul setelah diketuk
         isl.present(
             IslandItem(
-                key = sbn.key, kind = IslandKind.NOTIF, icon = icon,
+                key = sbn.key, kind = IslandKind.NOTIF, icon = senderIcon(n) ?: icon,
                 title = title, text = text,
                 onOpen = openAction(sbn),
                 onReply = replyHandler(n),
@@ -134,7 +157,15 @@ class IslandNotificationListener : NotificationListenerService() {
         )
     }
 
+    private val shownSig = LinkedHashMap<String, String>()
+
+    /** Foto profil pengirim (large icon notifikasi, mis. WhatsApp). null kalau tidak ada. */
+    private fun senderIcon(n: Notification): Drawable? = try {
+        n.getLargeIcon()?.loadDrawable(this)
+    } catch (e: Exception) { null }
+
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        shownSig.remove(sbn.key)
         island?.remove(sbn.key)
     }
 
@@ -152,7 +183,7 @@ class IslandNotificationListener : NotificationListenerService() {
     private fun chronoWhen(n: Notification): Long =
         if (n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)) n.`when` else 0L
 
-    private val recordRegex = Regex("record|rekam|merekam|perekam|voice ?memo", RegexOption.IGNORE_CASE)
+    private val recordRegex = Regex("record|rekam|merekam|perekam|voice ?memo|recorder|screen ?cap|capture|tangkap layar|sound ?rec|voice ?rec", RegexOption.IGNORE_CASE)
     private val clockPkgRegex = Regex("clock|timer|stopwatch|alarm", RegexOption.IGNORE_CASE)
 
     /** Timer = hitung mundur / aplikasi jam; rekam = perekam suara / layar. Deteksi berdasarkan notifikasi. */
@@ -327,7 +358,6 @@ class IslandNotificationListener : NotificationListenerService() {
         }
         val item = musicItem(s)
         isl.setMusic(item)
-        if (changed && s.playing) isl.present(item)
     }
 
     /** Posisi putar sekarang (ms), diperkirakan dari status terakhir pemutar. */

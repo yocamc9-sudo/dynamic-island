@@ -61,6 +61,15 @@ class IslandView(private val ctx: Context) {
     private var previewing = false
     private var animator: ValueAnimator? = null
 
+    /** Dipanggil tiap ukuran/posisi pill berubah (kiri, atas, kanan, bawah dalam px). Dipakai status bar untuk blur. */
+    var onBounds: ((Int, Int, Int, Int) -> Unit)? = null
+
+    private fun notifyBounds() {
+        val sw = android.content.res.Resources.getSystem().displayMetrics.widthPixels
+        val l = (sw - params.width) / 2
+        onBounds?.invoke(l, params.y, l + params.width, params.y + params.height)
+    }
+
     private var wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val handler = Handler(Looper.getMainLooper())
 
@@ -311,9 +320,12 @@ class IslandView(private val ctx: Context) {
         addView(recDot, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
     }
 
-    /** Timer selalu pakai logo jam (bukan logo aplikasi). */
-    private fun iconOf(item: IslandItem?): Drawable? =
-        if (item?.kind == IslandKind.TIMER) ctx.getDrawable(R.drawable.ic_clock) else item?.icon
+    /** Timer pakai logo jam, rekam pakai bulat merah + titik merah (bukan logo aplikasi). */
+    private fun iconOf(item: IslandItem?): Drawable? = when (item?.kind) {
+        IslandKind.TIMER -> ctx.getDrawable(R.drawable.ic_clock)
+        IslandKind.RECORD -> ctx.getDrawable(R.drawable.ic_rec)
+        else -> item?.icon
+    }
 
     private val content = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -609,6 +621,7 @@ class IslandView(private val ctx: Context) {
         }
         wm.addView(root, params)
         added = true
+        notifyBounds()
     }
 
     fun hide() {
@@ -621,6 +634,7 @@ class IslandView(private val ctx: Context) {
             try { wm.removeView(root) } catch (_: Exception) {}
             added = false
         }
+        onBounds?.invoke(0, 0, 0, 0)
         state = State.COLLAPSED
         cur = null; idleMap.clear(); pendingItem = null
         previewing = false
@@ -639,6 +653,7 @@ class IslandView(private val ctx: Context) {
             }
             bg.cornerRadius = min(params.height / 2f, radius)
             wm.updateViewLayout(root, params)
+            notifyBounds()
             updateBubble(true)
         }
     }
@@ -883,7 +898,7 @@ class IslandView(private val ctx: Context) {
                 else startAlpha * max(0f, 1f - f * 2.5f)
                 mini.alpha = if (idleMap.isNotEmpty()) 1f - content.alpha else 0f
                 bg.cornerRadius = min(params.height / 2f, radius)
-                if (added) wm.updateViewLayout(root, params)
+                if (added) { wm.updateViewLayout(root, params); notifyBounds() }
             }
             addListener(object : AnimatorListenerAdapter() {
                 var cancelled = false

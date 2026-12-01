@@ -11,8 +11,20 @@ object Prefs {
     const val RAD = "rad"    // kebulatan sudut popup (dp)
     const val SHOW = "show"  // lama tampil banner (detik)
 
+    // Status bar ala iPhone (1 = ya, 0 = tidak). X/Y dalam dp.
+    const val SB_ON = "sb_on"
+    const val SB_LAND = "sb_land"     // tampil di lanskap
+    const val SB_PCT = "sb_pct"       // persen baterai
+    const val SB_AUTO = "sb_auto"     // warna otomatis putih/hitam
+    const val SB_SCALE = "sb_scale"   // ukuran (%)
+    const val SB_CX = "sb_cx"; const val SB_CY = "sb_cy"   // jam: dari kiri, dari atas
+    const val SB_SX = "sb_sx"; const val SB_SY = "sb_sy"   // sinyal: dari kanan, dari atas
+    const val SB_BX = "sb_bx"; const val SB_BY = "sb_by"   // baterai: dari kanan, dari atas
+
     private val defaults = mapOf(
-        TOP to 8, W to 120, H to 34, EW to 340, PH to 100, RAD to 28, SHOW to 4
+        TOP to 8, W to 120, H to 34, EW to 340, PH to 100, RAD to 28, SHOW to 4,
+        SB_ON to 1, SB_LAND to 0, SB_PCT to 1, SB_AUTO to 1, SB_SCALE to 100,
+        SB_CX to 26, SB_CY to 13, SB_SX to 58, SB_SY to 13, SB_BX to 16, SB_BY to 13
     )
 
     private fun sp(c: Context) = c.getSharedPreferences("island", Context.MODE_PRIVATE)
