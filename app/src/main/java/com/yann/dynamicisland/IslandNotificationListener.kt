@@ -1,6 +1,7 @@
 package com.yann.dynamicisland
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Intent
@@ -117,9 +118,10 @@ class IslandNotificationListener : NotificationListenerService() {
         if (sbn.packageName == packageName) return
         val n = sbn.notification
         val extras = n.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         val icon = appIcon(sbn.packageName)
+        // Judul & isi dengan cadangan berlapis, supaya notifikasi aplikasi apa pun tetap terbaca
+        val title = titleOf(sbn)
+        val text = textOf(n)
 
         ensureIsland()
         val isl = island ?: return
@@ -142,9 +144,10 @@ class IslandNotificationListener : NotificationListenerService() {
             return
         }
 
-        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
-        if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
-        if (title == null) return
+        if (isHidden(sbn)) return
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0 && hasChildren(sbn)) return
+        if (n.flags and Notification.FLAG_ONGOING_EVENT != 0 && isNoisyOngoing(n)) return
+        if (title.isBlank() && text.isBlank()) return
 
         // Notifikasi yang sama persis (judul + isi) tidak ditampilkan lagi
         val sig = "$title|$text"
@@ -165,6 +168,64 @@ class IslandNotificationListener : NotificationListenerService() {
     }
 
     private val shownSig = LinkedHashMap<String, String>()
+
+    /** Judul: EXTRA_TITLE -> judul besar -> judul percakapan -> nama aplikasi. */
+    private fun titleOf(sbn: StatusBarNotification): String {
+        val e = sbn.notification.extras
+        fun cs(k: String) = e.getCharSequence(k)?.toString()?.takeIf { it.isNotBlank() }
+        return cs(Notification.EXTRA_TITLE) ?: cs(Notification.EXTRA_TITLE_BIG)
+            ?: cs(Notification.EXTRA_CONVERSATION_TITLE) ?: appLabel(sbn.packageName)
+    }
+
+    /** Isi: EXTRA_TEXT -> teks besar -> pesan terakhir -> baris terakhir -> teks kecil / ringkasan. */
+    private fun textOf(n: Notification): String {
+        val e = n.extras
+        fun cs(k: String) = e.getCharSequence(k)?.toString()?.takeIf { it.isNotBlank() }
+        cs(Notification.EXTRA_TEXT)?.let { return it }
+        cs(Notification.EXTRA_BIG_TEXT)?.let { return it }
+        try {
+            val msgs = e.getParcelableArray(Notification.EXTRA_MESSAGES)
+            val last = msgs?.lastOrNull() as? Bundle
+            last?.getCharSequence("text")?.toString()?.takeIf { it.isNotBlank() }?.let { return it }
+        } catch (_: Exception) {}
+        try {
+            e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.lastOrNull()?.toString()
+                ?.takeIf { it.isNotBlank() }?.let { return it }
+        } catch (_: Exception) {}
+        return cs(Notification.EXTRA_SUB_TEXT) ?: cs(Notification.EXTRA_SUMMARY_TEXT) ?: ""
+    }
+
+    /** Notifikasi senyap tingkat terendah (mis. "aplikasi berjalan di latar") tidak ditampilkan. */
+    private fun isHidden(sbn: StatusBarNotification): Boolean {
+        return try {
+            val r = NotificationListenerService.Ranking()
+            getCurrentRanking().getRanking(sbn.key, r) && r.importance <= NotificationManager.IMPORTANCE_MIN
+        } catch (_: Exception) { false }
+    }
+
+    /** Ringkasan grup hanya dilewati kalau notifikasi anaknya ada (yang anak sudah tampil sendiri). */
+    private fun hasChildren(sbn: StatusBarNotification): Boolean {
+        return try {
+            val g = sbn.groupKey
+            activeNotifications.any {
+                it.key != sbn.key && it.groupKey == g && it.packageName == sbn.packageName &&
+                    it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+            }
+        } catch (_: Exception) { true }
+    }
+
+    /** Ongoing yang bukan untuk dibaca: progres unduhan, layanan latar, musik. */
+    private fun isNoisyOngoing(n: Notification): Boolean {
+        val e = n.extras
+        if (e.getInt(Notification.EXTRA_PROGRESS_MAX, 0) > 0 || e.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)) return true
+        if (n.flags and Notification.FLAG_FOREGROUND_SERVICE != 0) return true
+        return when (n.category) {
+            Notification.CATEGORY_TRANSPORT, Notification.CATEGORY_SERVICE,
+            Notification.CATEGORY_PROGRESS,
+            Notification.CATEGORY_STATUS, Notification.CATEGORY_SYSTEM -> true
+            else -> false
+        }
+    }
 
     /** Foto profil pengirim (large icon notifikasi, mis. WhatsApp). null kalau tidak ada. */
     private fun senderIcon(n: Notification): Drawable? = try {

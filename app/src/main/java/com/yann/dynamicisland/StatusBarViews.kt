@@ -157,7 +157,7 @@ class SbSignalView(ctx: Context) : SbBase(ctx) {
     /** Level sinyal SIM kedua (0..4), -1 = hanya satu SIM. Kalau ada, batang sinyal digambar 2 baris. */
     var level2 = -1
         set(value) {
-            if (field != value) { field = value; invalidate() }
+            if (field != value) { field = value; requestLayout(); invalidate() }
         }
 
     /** -1 = tidak pakai wifi, 0..3 = kuat sinyal wifi */
@@ -203,7 +203,12 @@ class SbSignalView(ctx: Context) : SbBase(ctx) {
 
     private fun barsWidth() = u(4 * 3.2f + 3 * 1.6f)
     private fun planeWidth() = u(15f)
-    private fun leadWidth() = if (airplane) planeWidth() else barsWidth()
+    private fun simGap() = u(5f)
+    private fun leadWidth() = when {
+        airplane -> planeWidth()
+        level2 >= 0 -> barsWidth() * 2 + simGap()
+        else -> barsWidth()
+    }
     private fun wifiWidth() = u(17f)
     private fun netWidth(): Float {
         val t = net ?: return 0f
@@ -249,18 +254,18 @@ class SbSignalView(ctx: Context) : SbBase(ctx) {
         if (airplane) {
             drawPlane(canvas, planeWidth() / 2f, height / 2f)
         } else if (level2 >= 0) {
-            // Dua SIM: dua baris batang kecil (SIM 1 di atas, SIM 2 di bawah)
-            val heights = floatArrayOf(2.6f, 4f, 5.4f, 6.8f)
+            // Dua SIM: dua kelompok batang berdampingan (SIM 1 kiri, SIM 2 kanan), ukuran sama seperti biasa
+            val heights = floatArrayOf(4.5f, 7f, 9.5f, 12f)
             val bw = u(3.2f)
-            val bases = floatArrayOf(height / 2f - u(1.2f), height / 2f + u(7.4f))
-            val levels = intArrayOf(level, level2)
-            for (row in 0 until 2) {
+            for (sim in 0 until 2) {
+                val off = sim * (barsWidth() + simGap())
+                val lv = if (sim == 0) level else level2
                 for (i in 0 until 4) {
-                    val x = i * (bw + u(1.6f))
+                    val x = off + i * (bw + u(1.6f))
                     val hh = u(heights[i])
-                    bar.color = withAlpha(tint, if (i < levels[row]) 255 else 90)
-                    rect.set(x, bases[row] - hh, x + bw, bases[row])
-                    canvas.drawRoundRect(rect, u(0.8f), u(0.8f), bar)
+                    bar.color = withAlpha(tint, if (i < lv) 255 else 90)
+                    rect.set(x, base - hh, x + bw, base)
+                    canvas.drawRoundRect(rect, u(1f), u(1f), bar)
                 }
             }
         } else {
@@ -304,6 +309,12 @@ class SbBatteryView(ctx: Context) : SbBase(ctx) {
     var showPct = true
         set(value) {
             if (field != value) { field = value; requestLayout(); invalidate() }
+        }
+
+    /** Ukuran angka persen (%), 100 = normal. */
+    var pctScale = 100
+        set(value) {
+            if (field != value) { field = value; invalidate() }
         }
 
     fun set(p: Int, c: Boolean) {
@@ -383,7 +394,7 @@ class SbBatteryView(ctx: Context) : SbBase(ctx) {
         canvas.restore()
 
         if (showPct) {
-            text.textSize = u(11f)
+            text.textSize = u(11f) * pctScale / 100f
             val s = pct.toString()
             val fm = text.fontMetrics
             val cx = left + bw / 2f

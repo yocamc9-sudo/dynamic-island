@@ -24,6 +24,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -109,7 +110,7 @@ class IslandView(private val ctx: Context) {
             params.x = 0
             params.y = dp(Prefs.get(ctx, Prefs.TOP))
         }
-        if (added) { try { wm.updateViewLayout(root, params) } catch (_: Exception) {} }
+        pushWindow()
         notifyBounds()
     }
 
@@ -538,6 +539,56 @@ class IslandView(private val ctx: Context) {
         y = dp(Prefs.get(ctx, Prefs.TOP))
     }
 
+    // `params` = ukuran & posisi pill (logika). Jendela sebenarnya (`winParams`) hanya diubah di awal dan akhir
+    // animasi; selama animasi pill diubah ukurannya di dalam jendela (tanpa relayout jendela tiap frame) -> mulus.
+    private val winParams = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        baseFlags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+        PixelFormat.TRANSLUCENT
+    )
+    private var animWinW = 0
+    private var animWinH = 0
+
+    private val holder = FrameLayout(ctx).apply {
+        addView(root, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        setOnTouchListener { _, ev ->
+            if (ev.action == MotionEvent.ACTION_OUTSIDE) {
+                if (state == State.FULL && !previewing) collapse()
+                true
+            } else false
+        }
+    }
+
+    private fun applyRootLayout() {
+        val lp = (root.layoutParams as? FrameLayout.LayoutParams)
+            ?: FrameLayout.LayoutParams(params.width, params.height)
+        lp.width = params.width
+        lp.height = params.height
+        lp.gravity = params.gravity
+        root.layoutParams = lp
+    }
+
+    private fun syncWin() {
+        winParams.type = params.type
+        winParams.flags = params.flags
+        winParams.gravity = params.gravity
+        winParams.x = params.x
+        winParams.y = params.y
+        winParams.width = if (animWinW > 0) max(animWinW, params.width) else params.width
+        winParams.height = if (animWinH > 0) max(animWinH, params.height) else params.height
+    }
+
+    /** Terapkan ukuran/posisi pill ke jendela (satu kali relayout jendela). */
+    private fun pushWindow() {
+        applyRootLayout()
+        if (!added) return
+        syncWin()
+        try { wm.updateViewLayout(holder, winParams) } catch (_: Exception) {}
+    }
+
     // ---------- Bulatan: item kedua yang berjalan (mis. rekam saat musik diputar) ----------
     private val bubbleBg = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
@@ -736,7 +787,9 @@ class IslandView(private val ctx: Context) {
             wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         }
-        wm.addView(root, params)
+        applyRootLayout()
+        syncWin()
+        wm.addView(holder, winParams)
         added = true
         sideRot = curRot()
         handler.removeCallbacks(rotPoll)
@@ -754,7 +807,7 @@ class IslandView(private val ctx: Context) {
         animator?.cancel()
         removeBubble()
         if (added) {
-            try { wm.removeView(root) } catch (_: Exception) {}
+            try { wm.removeView(holder) } catch (_: Exception) {}
             added = false
         }
         onBounds?.invoke(0, 0, 0, 0)
@@ -795,7 +848,7 @@ class IslandView(private val ctx: Context) {
                 bg.cornerRadius = min(params.height / 2f, radius)
                 content.alpha = 1f
                 mini.alpha = 0f
-                wm.updateViewLayout(root, params)
+                pushWindow()
             } else {
                 openFull()
             }
@@ -1036,9 +1089,16 @@ class IslandView(private val ctx: Context) {
         val showContent = state != State.COLLAPSED
         val grow = toW + toH > fromW + fromH
 
+        // Jendela dibuat sebesar ukuran terbesar (+ sedikit untuk efek membal) sekali di awal
+        val pad = if (grow) 1.1f else 1f
+        animWinW = (max(fromW, toW) * pad).toInt()
+        animWinH = (max(fromH, toH) * pad).toInt()
+        pushWindow()
+        var frame = 0
+
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (grow) 450L else 300L
-            interpolator = if (grow) OvershootInterpolator(0.9f) else DecelerateInterpolator()
+            duration = if (grow) 420L else 280L
+            interpolator = if (grow) OvershootInterpolator(0.7f) else PathInterpolator(0.25f, 0.1f, 0.25f, 1f)
             addUpdateListener {
                 val f = it.animatedValue as Float
                 params.width = (fromW + (toW - fromW) * f).toInt()
@@ -1047,12 +1107,26 @@ class IslandView(private val ctx: Context) {
                 else startAlpha * max(0f, 1f - f * 2.5f)
                 mini.alpha = if (idleMap.isNotEmpty()) 1f - content.alpha else 0f
                 bg.cornerRadius = min(min(params.width, params.height) / 2f, radius)
-                if (added) { wm.updateViewLayout(root, params); notifyBounds() }
+                if (added) {
+                    applyRootLayout()
+                    frame++
+                    if (frame % 3 == 0) notifyBounds()
+                }
             }
             addListener(object : AnimatorListenerAdapter() {
                 var cancelled = false
-                override fun onAnimationCancel(a: Animator) { cancelled = true }
-                override fun onAnimationEnd(a: Animator) { if (!cancelled) end?.invoke() }
+                override fun onAnimationCancel(a: Animator) {
+                    cancelled = true
+                    animWinW = 0
+                    animWinH = 0
+                }
+                override fun onAnimationEnd(a: Animator) {
+                    if (cancelled) return
+                    animWinW = 0
+                    animWinH = 0
+                    if (added) { pushWindow(); notifyBounds() }
+                    end?.invoke()
+                }
             })
             start()
         }

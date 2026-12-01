@@ -478,6 +478,7 @@ class MainActivity : Activity() {
         card {
             section("Baterai")
             slider("Ukuran baterai", Prefs.SB_BSCALE, 60, 180, "%", false)
+            slider("Ukuran angka persen", Prefs.SB_PCTSIZE, 50, 200, "%", false)
             slider("Jarak dari kanan", Prefs.SB_BX, 0, 250, "dp", false)
             slider("Jarak dari atas", Prefs.SB_BY, 0, 80, "dp", false)
         }

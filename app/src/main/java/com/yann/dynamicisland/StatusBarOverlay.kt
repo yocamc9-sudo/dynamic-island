@@ -27,6 +27,7 @@ import android.telephony.TelephonyDisplayInfo
 import android.telephony.TelephonyManager
 import android.text.format.DateFormat
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -67,6 +68,64 @@ class StatusBarOverlay(private val ctx: Context) {
     private var sysBarVisible = false
     private var revealUntil = 0L
     private var lastRotate = 0L
+    private var wmType = 0
+    private var wmFlags = 0
+    private var stripAdded = false
+
+    /**
+     * Garis sentuh tipis di tepi atas, hanya aktif di lanskap saat status bar disembunyikan.
+     * Geser pendek ke bawah = status bar muncul sebentar; geser panjang = buka panel notifikasi.
+     */
+    private val strip = object : View(ctx) {
+        private var y0 = 0f
+        private var shown = false
+        private var opened = false
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { y0 = e.rawY; shown = false; opened = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = e.rawY - y0
+                    if (!opened && dy > dp(110)) {
+                        opened = true
+                        try {
+                            IslandAccessibilityService.instance
+                                ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+                        } catch (_: Exception) {}
+                    } else if (!shown && !opened && dy > dp(10)) {
+                        shown = true
+                        revealNow()
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    private fun revealNow() {
+        val now = SystemClock.uptimeMillis()
+        revealUntil = now + 4000L
+        updateVisibility()
+        handler.postDelayed({ updateVisibility(); requestSample(true) }, 4100L)
+    }
+
+    private fun updateStrip() {
+        val want = added && Prefs.get(ctx, Prefs.SB_ON) == 1 && isLandscape() &&
+            Prefs.get(ctx, Prefs.SB_LAND) == 0 && IslandAccessibilityService.instance != null
+        if (want && !stripAdded) {
+            val h = dp(Prefs.get(ctx, Prefs.TOP)).coerceIn(dp(4), dp(10))
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, h, wmType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.TOP or Gravity.START }
+            try { wm.addView(strip, lp); stripAdded = true } catch (_: Exception) { stripAdded = false }
+        } else if (!want && stripAdded) {
+            try { wm.removeView(strip) } catch (_: Exception) {}
+            stripAdded = false
+        }
+    }
 
     private fun dp(v: Int) = (v * Resources.getSystem().displayMetrics.density).toInt()
     private fun screenW() = Resources.getSystem().displayMetrics.widthPixels
@@ -130,6 +189,10 @@ class StatusBarOverlay(private val ctx: Context) {
             receiverOn = false
         }
         unregisterTelephony()
+        if (stripAdded) {
+            try { wm.removeView(strip) } catch (_: Exception) {}
+            stripAdded = false
+        }
         if (detectorAdded) {
             try { wm.removeView(detector) } catch (_: Exception) {}
             detectorAdded = false
@@ -156,6 +219,7 @@ class StatusBarOverlay(private val ctx: Context) {
         clock.scaleF = Prefs.get(ctx, Prefs.SB_SCALE) / 100f
         signal.scaleF = Prefs.get(ctx, Prefs.SB_SSCALE) / 100f
         battery.scaleF = Prefs.get(ctx, Prefs.SB_BSCALE) / 100f
+        battery.pctScale = Prefs.get(ctx, Prefs.SB_PCTSIZE)
     }
 
     /**
@@ -163,6 +227,8 @@ class StatusBarOverlay(private val ctx: Context) {
      * muncul. Di lanskap, status bar kita tersembunyi dan muncul sebentar saat status bar asli ditarik turun.
      */
     private fun addDetector(type: Int, flags: Int) {
+        wmType = type
+        wmFlags = flags
         detector.setOnApplyWindowInsetsListener { v, ins ->
             handleInsets(ins)
             v.onApplyWindowInsets(ins)
@@ -183,11 +249,7 @@ class StatusBarOverlay(private val ctx: Context) {
         val rising = vis && !sysBarVisible
         sysBarVisible = vis
         val now = SystemClock.uptimeMillis()
-        if (rising && isLandscape() && now - lastRotate > 1500L) {
-            revealUntil = now + 4000L
-            updateVisibility()
-            handler.postDelayed({ updateVisibility(); requestSample(true) }, 4100L)
-        }
+        if (rising && isLandscape() && now - lastRotate > 1500L) revealNow()
     }
 
     private fun applyPositions() {
@@ -203,6 +265,7 @@ class StatusBarOverlay(private val ctx: Context) {
     private fun updateVisibility() {
         val v = if (visibleNow()) View.VISIBLE else View.GONE
         items.forEach { if (it.view.visibility != v) it.view.visibility = v }
+        updateStrip()
     }
 
     // ====================== Pill menyentuh status bar ======================
