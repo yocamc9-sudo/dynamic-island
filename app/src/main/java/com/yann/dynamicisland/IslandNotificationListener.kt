@@ -11,6 +11,8 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.Bundle
 import android.provider.Settings
@@ -68,6 +70,8 @@ class IslandNotificationListener : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
+        loopOn = false
+        mainHandler.removeCallbacks(loopRunner)
         music?.stop()
         music = null
         island?.hide()
@@ -297,27 +301,79 @@ class IslandNotificationListener : NotificationListenerService() {
 
     // ---------------- Musik ----------------
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastMusic: MusicState? = null
+    private var trackKey: String? = null
+    private var lyrics: Lyrics? = null
+    private var loopOn = false
+    private var lastLoopAt = 0L
+
     private fun onMusic(s: MusicState?, changed: Boolean) {
+        lastMusic = s
         val isl = island ?: return
         if (s == null) {
+            trackKey = null
+            lyrics = null
+            loopOn = false
             isl.setMusic(null)
             return
+        }
+        val key = "${s.pkg}|${s.title}|${s.artist}"
+        if (key != trackKey) {
+            // Lagu baru: cari lirik, dan matikan ulang lagu dari lagu sebelumnya
+            trackKey = key
+            loopOn = false
+            lyrics = Lyrics().also { LyricsFetcher.fetch(s.title, s.artist, s.duration, it) }
         }
         val item = musicItem(s)
         isl.setMusic(item)
         if (changed && s.playing) isl.present(item)
     }
 
-    private fun seekBy(c: MediaController, deltaMs: Long) {
-        val st = c.playbackState ?: return
+    /** Posisi putar sekarang (ms), diperkirakan dari status terakhir pemutar. */
+    private fun currentPosition(c: MediaController): Long {
+        val st = c.playbackState ?: return 0L
         var pos = st.position
+        if (pos < 0L) pos = 0L
         if (st.state == PlaybackState.STATE_PLAYING) {
             pos += ((SystemClock.elapsedRealtime() - st.lastPositionUpdateTime) * st.playbackSpeed).toLong()
         }
-        var target = max(0L, pos + deltaMs)
+        return pos
+    }
+
+    private fun seekBy(c: MediaController, deltaMs: Long) {
+        var target = max(0L, currentPosition(c) + deltaMs)
         val dur = c.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
         if (dur > 0L) target = min(target, dur)
         c.transportControls.seekTo(target)
+    }
+
+    // Ulang lagu: pemutar umumnya tidak bisa diatur ulang dari luar, jadi saat lagu hampir habis
+    // posisi dikembalikan ke awal.
+    private val loopRunner = object : Runnable {
+        override fun run() {
+            val s = lastMusic
+            if (loopOn && s != null) {
+                val c = s.controller
+                val st = c.playbackState
+                val dur = c.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                if (st != null && st.state == PlaybackState.STATE_PLAYING && dur > 3000L) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (currentPosition(c) >= dur - 1200L && now - lastLoopAt > 4000L) {
+                        lastLoopAt = now
+                        c.transportControls.seekTo(0L)
+                    }
+                }
+            }
+            if (loopOn) mainHandler.postDelayed(this, 300L)
+        }
+    }
+
+    private fun toggleLoop() {
+        loopOn = !loopOn
+        mainHandler.removeCallbacks(loopRunner)
+        if (loopOn) mainHandler.post(loopRunner)
+        lastMusic?.let { onMusic(it, false) }
     }
 
     private fun musicItem(s: MusicState): IslandItem {
@@ -325,12 +381,16 @@ class IslandNotificationListener : NotificationListenerService() {
         val icon: Drawable? = s.cover?.let { BitmapDrawable(resources, it) } ?: appIcon(s.pkg)
         val gray = Color.parseColor("#2C2C2E")
         val accent = Color.parseColor("#0A84FF")
+        val orange = Color.parseColor("#FF9F0A")
+        val canSeek = ((c.playbackState?.actions ?: 0L) and PlaybackState.ACTION_SEEK_TO) != 0L
+        val seeker: (Long) -> Unit = { ms -> c.transportControls.seekTo(ms) }
         return IslandItem(
             key = IslandView.MUSIC_KEY, kind = IslandKind.MUSIC, icon = icon,
             title = s.title, text = s.artist,
             onOpen = { launchApp(s.pkg) },
             playing = s.playing,
             actions = listOf(
+                IslandAction("Ulang lagu", if (loopOn) orange else gray, R.drawable.ic_repeat_one) { toggleLoop() },
                 IslandAction("Sebelumnya", gray, R.drawable.ic_prev) { c.transportControls.skipToPrevious() },
                 IslandAction("Mundur 10 detik", gray, R.drawable.ic_replay, "10") { seekBy(c, -10_000L) },
                 IslandAction(
@@ -341,7 +401,11 @@ class IslandNotificationListener : NotificationListenerService() {
                 },
                 IslandAction("Maju 10 detik", gray, R.drawable.ic_forward, "10") { seekBy(c, 10_000L) },
                 IslandAction("Berikutnya", gray, R.drawable.ic_next) { c.transportControls.skipToNext() }
-            )
+            ),
+            position = { currentPosition(c) },
+            duration = s.duration,
+            seekTo = seeker.takeIf { canSeek },
+            lyrics = lyrics
         )
     }
 

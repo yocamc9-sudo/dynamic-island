@@ -30,5 +30,13 @@ class IslandItem(
     /** Waktu acuan stopwatch/timer (ms epoch, sama seperti Notification.when). 0 = tanpa hitungan waktu. */
     val clockWhen: Long = 0L,
     /** true = hitung mundur (timer), false = hitung maju (rekam / durasi telepon). */
-    val countDown: Boolean = false
+    val countDown: Boolean = false,
+    /** Posisi putar sekarang (ms), khusus musik. */
+    val position: (() -> Long)? = null,
+    /** Durasi lagu (ms), khusus musik. 0 = tidak diketahui. */
+    val duration: Long = 0L,
+    /** Pindah ke detik tertentu (ms). null = pemutar tidak mendukung. */
+    val seekTo: ((Long) -> Unit)? = null,
+    /** Lirik lagu yang sedang diputar (diisi di latar belakang). */
+    val lyrics: Lyrics? = null
 )

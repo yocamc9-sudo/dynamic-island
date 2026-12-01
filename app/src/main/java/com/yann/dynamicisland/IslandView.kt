@@ -4,9 +4,11 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -27,6 +29,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import java.util.Locale
 import kotlin.math.max
@@ -49,7 +52,9 @@ class IslandView(private val ctx: Context) {
     private var cur: IslandItem? = null          // item yang sedang/akan ditampilkan
     private val idleMap = LinkedHashMap<String, IslandItem>()  // item yang berjalan terus (musik, timer, rekam, telepon)
     private val idleItem: IslandItem?
-        get() = idleMap.values.maxByOrNull { prio(it.kind) }
+        get() = idleOrdered().firstOrNull()
+    private var bubbleAdded = false
+    private var seeking = false
     private var skipConfirm = false
     private var pendingItem: IslandItem? = null  // notifikasi yang datang saat popup terbuka
     private var added = false
@@ -59,19 +64,22 @@ class IslandView(private val ctx: Context) {
     private var wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val handler = Handler(Looper.getMainLooper())
 
-    private fun prio(k: IslandKind) = when (k) {
-        IslandKind.CALL -> 3
-        IslandKind.RECORD -> 2
-        IslandKind.TIMER -> 1
-        else -> 0
-    }
+    /** Telepon selalu paling depan; sisanya sesuai urutan mulai. Item pertama = pill, kedua = bulatan. */
+    private fun idleOrdered(): List<IslandItem> =
+        idleMap.values.sortedBy { if (it.kind == IslandKind.CALL) 0 else 1 }
 
     private fun dp(v: Int) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics
     ).toInt()
 
     // Ukuran dibaca dari pengaturan (bisa diubah dari app)
-    private val collapsedW get() = dp(Prefs.get(ctx, Prefs.W))
+    private val baseW get() = dp(Prefs.get(ctx, Prefs.W))
+    // Pill melebar saat musik / timer berjalan (isi pill lebih lega)
+    private val collapsedW get() = baseW + when (idleItem?.kind) {
+        IslandKind.MUSIC -> dp(46)
+        IslandKind.TIMER -> dp(54)
+        else -> 0
+    }
     private val collapsedH get() = dp(Prefs.get(ctx, Prefs.H))
     private val expandedW get() = dp(Prefs.get(ctx, Prefs.EW))
     private val showMillis get() = Prefs.get(ctx, Prefs.SHOW) * 1000L
@@ -203,10 +211,72 @@ class IslandView(private val ctx: Context) {
         orientation = LinearLayout.HORIZONTAL
         setPadding(0, dp(10), 0, 0)
     }
+    // ---------- Lirik 2 baris (musik) ----------
+    private val lyric1 = TextView(ctx).apply {
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setTypeface(typeface, Typeface.BOLD)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val lyric2 = TextView(ctx).apply {
+        setTextColor(Color.parseColor("#8E8E93"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val lyricBox = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, dp(10), 0, 0)
+        visibility = View.GONE
+        addView(lyric1)
+        addView(lyric2)
+    }
+
+    // ---------- Bar geser lagu (musik) ----------
+    private val seekPos = TextView(ctx).apply {
+        setTextColor(Color.parseColor("#8E8E93"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        text = "00:00"
+    }
+    private val seekDur = TextView(ctx).apply {
+        setTextColor(Color.parseColor("#8E8E93"))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        gravity = Gravity.END
+        text = "00:00"
+    }
+    private val seek = SeekBar(ctx).apply {
+        progressTintList = ColorStateList.valueOf(Color.WHITE)
+        thumbTintList = ColorStateList.valueOf(Color.WHITE)
+        progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#48484A"))
+        setPadding(dp(12), 0, dp(12), 0)
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
+                if (fromUser) seekPos.text = fmtMs(p * 1000L)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar) { seeking = true }
+            override fun onStopTrackingTouch(sb: SeekBar) {
+                seeking = false
+                cur?.seekTo?.invoke(sb.progress * 1000L)
+            }
+        })
+    }
+    private val seekRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(8), 0, 0)
+        visibility = View.GONE
+        addView(seekPos, LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(seek, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(seekDur, LinearLayout.LayoutParams(dp(40), ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
     private val extra = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
         addView(replyRow)
+        addView(lyricBox)
+        addView(seekRow)
         addView(actionRow)
     }
     // ---------- Isi pill kecil saat musik aktif: foto lagu (kiri) + gelombang (kanan) ----------
@@ -223,16 +293,27 @@ class IslandView(private val ctx: Context) {
         maxLines = 1
         visibility = View.GONE
     }
-    private val mini = LinearLayout(ctx).apply {
+    private val miniRow = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(dp(10), 0, dp(12), 0)
-        alpha = 0f
         addView(miniCover)
         addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
         addView(miniTime)
         addView(miniWave)
     }
+    // Bulatan merah + titik merah di tengah pill saat timer berjalan
+    private val recDot = RecDotView(ctx).apply { visibility = View.GONE }
+    private val mini = FrameLayout(ctx).apply {
+        alpha = 0f
+        addView(miniRow, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        addView(recDot, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER))
+    }
+
+    /** Timer selalu pakai logo jam (bukan logo aplikasi). */
+    private fun iconOf(item: IslandItem?): Drawable? =
+        if (item?.kind == IslandKind.TIMER) ctx.getDrawable(R.drawable.ic_clock) else item?.icon
 
     private val content = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
@@ -334,7 +415,151 @@ class IslandView(private val ctx: Context) {
         y = dp(Prefs.get(ctx, Prefs.TOP))
     }
 
+    // ---------- Bulatan: item kedua yang berjalan (mis. rekam saat musik diputar) ----------
+    private val bubbleBg = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.BLACK)
+    }
+    private val bubbleIcon = ImageView(ctx).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.DKGRAY) }
+        clipToOutline = true
+    }
+    private val bubbleRoot = FrameLayout(ctx).apply {
+        background = bubbleBg
+        setPadding(dp(5), dp(5), dp(5), dp(5))
+        addView(bubbleIcon, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setOnClickListener { rotateIdle() }
+    }
+    private val bubbleParams = WindowManager.LayoutParams(
+        dp(34), dp(34),
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT
+    ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL }
+
+    private fun ringColor(k: IslandKind): Int = when (k) {
+        IslandKind.RECORD -> Color.parseColor("#FF453A")
+        IslandKind.CALL -> Color.parseColor("#30D158")
+        IslandKind.MUSIC, IslandKind.TIMER -> Color.parseColor("#FF9F0A")
+        else -> Color.DKGRAY
+    }
+
+    private fun removeBubble() {
+        if (bubbleAdded) {
+            try { wm.removeView(bubbleRoot) } catch (_: Exception) {}
+            bubbleAdded = false
+        }
+    }
+
+    /** Tampilkan bulatan di samping pill kalau ada item kedua dan pill sedang kecil. */
+    private fun updateBubble(ignoreAnim: Boolean = false) {
+        if (!added || state != State.COLLAPSED) { removeBubble(); return }
+        val sec = idleOrdered().getOrNull(1)
+        if (sec == null) { removeBubble(); return }
+        if (!ignoreAnim && animator?.isRunning == true) return
+        val d = collapsedH
+        bubbleIcon.setImageDrawable(iconOf(sec))
+        bubbleBg.setStroke(dp(2), ringColor(sec.kind))
+        bubbleParams.type = params.type
+        bubbleParams.width = d
+        bubbleParams.height = d
+        bubbleParams.x = collapsedW / 2 + dp(6) + d / 2
+        bubbleParams.y = dp(Prefs.get(ctx, Prefs.TOP))
+        if (bubbleAdded) {
+            wm.updateViewLayout(bubbleRoot, bubbleParams)
+        } else {
+            wm.addView(bubbleRoot, bubbleParams)
+            bubbleAdded = true
+            bubbleRoot.scaleX = 0f
+            bubbleRoot.scaleY = 0f
+            bubbleRoot.animate().scaleX(1f).scaleY(1f).setDuration(250L)
+                .setInterpolator(OvershootInterpolator(1.2f)).start()
+        }
+    }
+
+    /** Ketuk bulatan: item kedua pindah ke pill, item di pill bergeser ke belakang. */
+    private fun rotateIdle() {
+        val keys = idleOrdered().map { it.key }.toMutableList()
+        val firstKey = keys.firstOrNull()
+        val head = if (firstKey != null && idleMap[firstKey]?.kind == IslandKind.CALL) 1 else 0
+        if (keys.size - head < 2) return
+        keys.add(keys.removeAt(head))
+        val snap = keys.map { it to idleMap.getValue(it) }
+        idleMap.clear()
+        snap.forEach { idleMap[it.first] = it.second }
+        cur = idleItem
+        updateMini()
+        updateBubble(true)
+        ensureTicker()
+        root.animate().scaleX(1.08f).scaleY(1.08f).setDuration(120L).withEndAction {
+            root.animate().scaleX(1f).scaleY(1f).setDuration(160L).start()
+        }.start()
+    }
+
     private val collapseRunnable = Runnable { collapse() }
+
+    // Pembaruan popup musik (bar geser + lirik) selama popup terbuka
+    private val uiTicker = object : Runnable {
+        override fun run() {
+            updateMusicUi()
+            if (state == State.FULL && cur?.kind == IslandKind.MUSIC) handler.postDelayed(this, 400L)
+        }
+    }
+
+    private fun startUiTicker() {
+        handler.removeCallbacks(uiTicker)
+        if (state == State.FULL && cur?.kind == IslandKind.MUSIC) handler.post(uiTicker)
+    }
+
+    private fun fmtMs(ms: Long): String {
+        val s = max(0L, ms) / 1000L
+        val h = s / 3600L
+        val m = (s % 3600L) / 60L
+        val sec = s % 60L
+        return if (h > 0L) String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
+        else String.format(Locale.US, "%02d:%02d", m, sec)
+    }
+
+    private fun updateMusicUi() {
+        val item = cur ?: return
+        if (item.kind != IslandKind.MUSIC) return
+        val pos = max(0L, item.position?.invoke() ?: 0L)
+        if (seekRow.visibility == View.VISIBLE && !seeking) {
+            seek.progress = min(seek.max.toLong(), pos / 1000L).toInt()
+            seekPos.text = fmtMs(pos)
+        }
+        val ly = item.lyrics ?: return
+        val gray = Color.parseColor("#8E8E93")
+        when (ly.status) {
+            Lyrics.FOUND -> {
+                val lines = ly.lines
+                val t = pos + 250L
+                var idx = -1
+                for (i in lines.indices) {
+                    if (lines[i].timeMs <= t) idx = i else break
+                }
+                val now = if (idx >= 0) lines[idx].text else ""
+                lyric1.setTextColor(Color.WHITE)
+                lyric1.text = if (now.isBlank()) "..." else now
+                lyric2.text = lines.getOrNull(idx + 1)?.text ?: ""
+            }
+            Lyrics.LOADING -> {
+                lyric1.setTextColor(gray)
+                lyric1.text = "Mencari lirik..."
+                lyric2.text = ""
+            }
+            else -> {
+                lyric1.setTextColor(gray)
+                lyric1.text = "Lirik tidak ditemukan"
+                lyric2.text = ""
+            }
+        }
+    }
 
     // Penghitung waktu (timer / rekam / durasi telepon), jalan tiap detik hanya kalau ada yang perlu
     private val ticker = object : Runnable {
@@ -389,7 +614,9 @@ class IslandView(private val ctx: Context) {
     fun hide() {
         handler.removeCallbacks(collapseRunnable)
         handler.removeCallbacks(ticker)
+        handler.removeCallbacks(uiTicker)
         animator?.cancel()
+        removeBubble()
         if (added) {
             try { wm.removeView(root) } catch (_: Exception) {}
             added = false
@@ -412,6 +639,7 @@ class IslandView(private val ctx: Context) {
             }
             bg.cornerRadius = min(params.height / 2f, radius)
             wm.updateViewLayout(root, params)
+            updateBubble(true)
         }
     }
 
@@ -461,7 +689,7 @@ class IslandView(private val ctx: Context) {
 
     /**
      * Item yang berjalan terus (musik, timer, rekam, telepon berlangsung). Isinya muncul di pill kecil,
-     * dan kalau pill diketuk popup kontrolnya langsung terbuka. Prioritas: telepon > rekam > timer > musik.
+     * dan kalau pill diketuk popup kontrolnya langsung terbuka. Item pertama jadi pill, item kedua jadi bulatan (ketuk untuk menukar).
      */
     fun setIdle(item: IslandItem) {
         handler.post {
@@ -504,7 +732,10 @@ class IslandView(private val ctx: Context) {
 
     private fun updateMini() {
         val m = idleItem
-        miniCover.setImageDrawable(m?.icon)
+        miniCover.setImageDrawable(iconOf(m))
+        val isTimer = m?.kind == IslandKind.TIMER
+        recDot.visibility = if (isTimer) View.VISIBLE else View.GONE
+        recDot.active = isTimer
         miniWave.visibility = if (m?.kind == IslandKind.MUSIC) View.VISIBLE else View.GONE
         miniWave.playing = m?.playing == true
         val timed = m?.takeIf { it.clockWhen > 0L }
@@ -518,11 +749,18 @@ class IslandView(private val ctx: Context) {
         if (animator?.isRunning != true) {
             mini.alpha = if (m != null && state == State.COLLAPSED) 1f else 0f
         }
+        // Ukuran pill menyesuaikan isi (musik / timer lebih lebar)
+        if (added && state == State.COLLAPSED && animator?.isRunning != true &&
+            (params.width != collapsedW || params.height != collapsedH)
+        ) {
+            animateTo(collapsedW, collapsedH) { updateBubble(true) }
+        }
+        updateBubble()
     }
 
     private fun bind(item: IslandItem) {
         cur = item
-        icon.setImageDrawable(item.icon)
+        icon.setImageDrawable(iconOf(item))
         title.text = item.title
         waveHead.visibility = if (item.kind == IslandKind.MUSIC) View.VISIBLE else View.GONE
         waveHead.playing = item.playing
@@ -549,6 +787,17 @@ class IslandView(private val ctx: Context) {
             })
         }
         actionRow.visibility = if (actionRow.childCount == 0) View.GONE else View.VISIBLE
+
+        val isMusic = item.kind == IslandKind.MUSIC
+        val canSeek = isMusic && item.duration > 0L && item.seekTo != null
+        seekRow.visibility = if (canSeek) View.VISIBLE else View.GONE
+        if (canSeek) {
+            seek.max = (item.duration / 1000L).toInt()
+            seekDur.text = fmtMs(item.duration)
+        }
+        lyricBox.visibility = if (isMusic && item.lyrics != null) View.VISIBLE else View.GONE
+        if (isMusic) updateMusicUi()
+        startUiTicker()
         ensureTicker()
     }
 
@@ -572,6 +821,7 @@ class IslandView(private val ctx: Context) {
 
     private fun openBanner() {
         state = State.BANNER
+        updateBubble(true)
         setFocusable(false)
         hideKeyboard()
         body.maxLines = 1
@@ -582,9 +832,11 @@ class IslandView(private val ctx: Context) {
     private fun openFull() {
         handler.removeCallbacks(collapseRunnable)
         state = State.FULL
+        updateBubble(true)
         body.maxLines = 3
         extra.visibility = View.VISIBLE
         setFocusable(cur?.onReply != null && !previewing)
+        startUiTicker()
         animateTo(expandedW, fullHeight())
     }
 
@@ -608,6 +860,7 @@ class IslandView(private val ctx: Context) {
             cur = pendingItem ?: idleItem ?: cur
             pendingItem = null
             updateMini()
+            updateBubble(true)
         }
     }
 

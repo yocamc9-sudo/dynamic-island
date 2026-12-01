@@ -14,7 +14,8 @@ class MusicState(
     val title: String,
     val artist: String,
     val cover: Bitmap?,
-    val playing: Boolean
+    val playing: Boolean,
+    val duration: Long
 )
 
 /** Memantau pemutar musik aktif (butuh akses notifikasi). */
@@ -83,9 +84,10 @@ class MusicWatcher(
             ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
+        val duration = md.getLong(MediaMetadata.METADATA_KEY_DURATION)
         val key = "${c.packageName}|$title|$artist"
         val changed = !silent && key != lastKey
         lastKey = key
-        onUpdate(MusicState(c, c.packageName, title, artist, cover, playing), changed)
+        onUpdate(MusicState(c, c.packageName, title, artist, cover, playing, duration), changed)
     }
 }
