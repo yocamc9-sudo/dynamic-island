@@ -1,0 +1,19 @@
+name: Unzip
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          unzip -q DynamicIsland.zip
+          rm -rf DynamicIsland/.github
+          cp -r DynamicIsland/. .
+          rm -rf DynamicIsland DynamicIsland.zip
+          git config user.name "bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add -A
+          git commit -m "unzip project"
+          git push
