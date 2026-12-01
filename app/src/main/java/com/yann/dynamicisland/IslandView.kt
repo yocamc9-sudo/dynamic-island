@@ -28,13 +28,15 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
 /**
  * Pill ala Dynamic Island.
  *  - kecil (COLLAPSED), banner melebar (BANNER), popup lonjong ke bawah (FULL)
- *  - tap 1x  : buka popup (balas / tandai dibaca / kontrol musik / terima-tolak telepon)
+ *  - pill kecil saat ada musik / timer / rekam / telepon berjalan: tap 1x langsung buka popup kontrol
+ *  - banner notifikasi: tap 1x baru buka popup (balas / tandai dibaca)
  *  - tap 2x  : buka aplikasinya
  */
 class IslandView(private val ctx: Context) {
@@ -45,7 +47,10 @@ class IslandView(private val ctx: Context) {
 
     private var state = State.COLLAPSED
     private var cur: IslandItem? = null          // item yang sedang/akan ditampilkan
-    private var idleItem: IslandItem? = null     // item cadangan (musik)
+    private val idleMap = LinkedHashMap<String, IslandItem>()  // item yang berjalan terus (musik, timer, rekam, telepon)
+    private val idleItem: IslandItem?
+        get() = idleMap.values.maxByOrNull { prio(it.kind) }
+    private var skipConfirm = false
     private var pendingItem: IslandItem? = null  // notifikasi yang datang saat popup terbuka
     private var added = false
     private var previewing = false
@@ -53,6 +58,13 @@ class IslandView(private val ctx: Context) {
 
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val handler = Handler(Looper.getMainLooper())
+
+    private fun prio(k: IslandKind) = when (k) {
+        IslandKind.CALL -> 3
+        IslandKind.RECORD -> 2
+        IslandKind.TIMER -> 1
+        else -> 0
+    }
 
     private fun dp(v: Int) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), ctx.resources.displayMetrics
@@ -72,17 +84,55 @@ class IslandView(private val ctx: Context) {
         cornerRadius = dp(17).toFloat()
     }
 
-    private fun chip(label: String, color: Int, onClick: () -> Unit) = TextView(ctx).apply {
-        text = label
-        setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setTypeface(typeface, Typeface.BOLD)
-        gravity = Gravity.CENTER
-        setPadding(dp(6), dp(8), dp(6), dp(8))
-        background = GradientDrawable().apply { setColor(color); cornerRadius = dp(20).toFloat() }
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            .apply { setMargins(dp(3), 0, dp(3), 0) }
-        setOnClickListener { onClick() }
+    /** Tombol bulat: ikon vector (opsional + teks kecil di tengah) atau teks biasa. */
+    private fun chip(
+        label: String, color: Int, icon: Int = 0, badge: String? = null,
+        withLabel: Boolean = false, onClick: () -> Unit
+    ): View {
+        val inner = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        if (icon != 0) {
+            val holder = FrameLayout(ctx)
+            holder.addView(ImageView(ctx).apply {
+                setImageDrawable(ctx.getDrawable(icon))
+                setColorFilter(Color.WHITE)
+            }, FrameLayout.LayoutParams(dp(24), dp(24)))
+            if (badge != null) {
+                holder.addView(TextView(ctx).apply {
+                    text = badge
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 7f)
+                    setTypeface(typeface, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(2), 0, 0)
+                }, FrameLayout.LayoutParams(dp(24), dp(24)))
+            }
+            inner.addView(holder, LinearLayout.LayoutParams(dp(24), dp(24)))
+        }
+        if (icon == 0 || withLabel) {
+            inner.addView(TextView(ctx).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 1
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { if (icon != 0) leftMargin = dp(6) })
+        }
+        return FrameLayout(ctx).apply {
+            contentDescription = label
+            setPadding(dp(6), dp(8), dp(6), dp(8))
+            background = GradientDrawable().apply { setColor(color); cornerRadius = dp(20).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .apply { setMargins(dp(3), 0, dp(3), 0) }
+            addView(inner, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            setOnClickListener { onClick() }
+        }
     }
 
     // ---------- Header (ikon + judul + teks) ----------
@@ -138,10 +188,9 @@ class IslandView(private val ctx: Context) {
             if (id == EditorInfo.IME_ACTION_SEND) { sendReply(); true } else false
         }
     }
-    private val sendBtn = chip("Kirim", Color.parseColor("#0A84FF")) { sendReply() }.apply {
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = dp(6) }
+    private val sendBtn = chip("Kirim", Color.parseColor("#0A84FF"), R.drawable.ic_send) { sendReply() }.apply {
+        layoutParams = LinearLayout.LayoutParams(dp(52), ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { leftMargin = dp(6) }
     }
     private val replyRow = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -167,6 +216,13 @@ class IslandView(private val ctx: Context) {
         clipToOutline = true
     }
     private val miniWave = WaveView(ctx)
+    private val miniTime = TextView(ctx).apply {
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTypeface(typeface, Typeface.BOLD)
+        maxLines = 1
+        visibility = View.GONE
+    }
     private val mini = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -174,6 +230,7 @@ class IslandView(private val ctx: Context) {
         alpha = 0f
         addView(miniCover)
         addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        addView(miniTime)
         addView(miniWave)
     }
 
@@ -188,9 +245,30 @@ class IslandView(private val ctx: Context) {
 
     // ---------- Gestur ----------
     private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent) = true
+        override fun onDown(e: MotionEvent): Boolean {
+            skipConfirm = false
+            return true
+        }
+
+        // Pill dengan musik / timer / rekam / telepon: popup langsung muncul tanpa menunggu tap kedua
+        override fun onSingleTapUp(e: MotionEvent): Boolean {
+            if (state == State.COLLAPSED) {
+                val item = cur
+                if (item != null && idleMap.containsKey(item.key)) {
+                    skipConfirm = true
+                    bind(item)
+                    openFull()
+                    return true
+                }
+            }
+            return false
+        }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (skipConfirm) {
+                skipConfirm = false
+                return true
+            }
             if (state == State.FULL) {
                 collapse()
             } else {
@@ -252,6 +330,37 @@ class IslandView(private val ctx: Context) {
 
     private val collapseRunnable = Runnable { collapse() }
 
+    // Penghitung waktu (timer / rekam / durasi telepon), jalan tiap detik hanya kalau ada yang perlu
+    private val ticker = object : Runnable {
+        override fun run() {
+            tick()
+            if (hasClock()) handler.postDelayed(this, 1000L)
+        }
+    }
+
+    private fun hasClock() = (cur?.clockWhen ?: 0L) > 0L || idleMap.values.any { it.clockWhen > 0L }
+
+    private fun ensureTicker() {
+        handler.removeCallbacks(ticker)
+        if (hasClock()) handler.post(ticker)
+    }
+
+    private fun fmt(it: IslandItem): String {
+        val now = System.currentTimeMillis()
+        var s = (if (it.countDown) it.clockWhen - now else now - it.clockWhen) / 1000L
+        if (s < 0L) s = 0L
+        val h = s / 3600L
+        val m = (s % 3600L) / 60L
+        val sec = s % 60L
+        return if (h > 0L) String.format(Locale.US, "%d:%02d:%02d", h, m, sec)
+        else String.format(Locale.US, "%02d:%02d", m, sec)
+    }
+
+    private fun tick() {
+        cur?.takeIf { it.clockWhen > 0L && state != State.COLLAPSED }?.let { body.text = fmt(it) }
+        idleItem?.takeIf { it.clockWhen > 0L }?.let { miniTime.text = fmt(it) }
+    }
+
     init { applyMiniSizes() }
 
     // ====================== API publik ======================
@@ -264,13 +373,14 @@ class IslandView(private val ctx: Context) {
 
     fun hide() {
         handler.removeCallbacks(collapseRunnable)
+        handler.removeCallbacks(ticker)
         animator?.cancel()
         if (added) {
             try { wm.removeView(root) } catch (_: Exception) {}
             added = false
         }
         state = State.COLLAPSED
-        cur = null; idleItem = null; pendingItem = null
+        cur = null; idleMap.clear(); pendingItem = null
         previewing = false
     }
 
@@ -331,24 +441,27 @@ class IslandView(private val ctx: Context) {
 
     /** Set / hapus item musik (item cadangan saat pill diketuk). */
     fun setMusic(item: IslandItem?) {
+        if (item != null) setIdle(item) else remove(MUSIC_KEY)
+    }
+
+    /**
+     * Item yang berjalan terus (musik, timer, rekam, telepon berlangsung). Isinya muncul di pill kecil,
+     * dan kalau pill diketuk popup kontrolnya langsung terbuka. Prioritas: telepon > rekam > timer > musik.
+     */
+    fun setIdle(item: IslandItem) {
         handler.post {
-            idleItem = item
+            idleMap[item.key] = item
             updateMini()
-            if (item == null) {
-                if (cur?.key == MUSIC_KEY) {
-                    cur = pendingItem
-                    if (state != State.COLLAPSED) collapse()
-                }
-                return@post
-            }
-            if (cur == null || cur?.key == MUSIC_KEY) {
-                if (state != State.COLLAPSED) {
+            val c = cur
+            if (c == null || idleMap.containsKey(c.key)) {
+                if (state == State.COLLAPSED) {
+                    cur = idleItem
+                } else if (c == null || c.key == item.key) {
                     bind(item)
                     if (state == State.FULL) animateTo(expandedW, fullHeight())
-                } else {
-                    cur = item
                 }
             }
+            ensureTicker()
         }
     }
 
@@ -356,12 +469,13 @@ class IslandView(private val ctx: Context) {
     fun remove(key: String) {
         handler.post {
             if (pendingItem?.key == key) pendingItem = null
-            if (idleItem?.key == key) idleItem = null
+            idleMap.remove(key)
             updateMini()
             if (cur?.key == key) {
                 cur = idleItem ?: pendingItem
                 if (state != State.COLLAPSED) collapse()
             }
+            ensureTicker()
         }
     }
 
@@ -376,7 +490,16 @@ class IslandView(private val ctx: Context) {
     private fun updateMini() {
         val m = idleItem
         miniCover.setImageDrawable(m?.icon)
+        miniWave.visibility = if (m?.kind == IslandKind.MUSIC) View.VISIBLE else View.GONE
         miniWave.playing = m?.playing == true
+        val timed = m?.takeIf { it.clockWhen > 0L }
+        miniTime.visibility = if (timed != null) View.VISIBLE else View.GONE
+        if (timed != null) {
+            miniTime.text = fmt(timed)
+            miniTime.setTextColor(
+                if (timed.kind == IslandKind.RECORD) Color.parseColor("#FF453A") else Color.WHITE
+            )
+        }
         if (animator?.isRunning != true) {
             mini.alpha = if (m != null && state == State.COLLAPSED) 1f else 0f
         }
@@ -388,24 +511,30 @@ class IslandView(private val ctx: Context) {
         title.text = item.title
         waveHead.visibility = if (item.kind == IslandKind.MUSIC) View.VISIBLE else View.GONE
         waveHead.playing = item.playing
-        body.text = item.text
-        body.visibility = if (item.text.isBlank()) View.GONE else View.VISIBLE
+        body.text = if (item.clockWhen > 0L) fmt(item) else item.text
+        body.visibility =
+            if (item.text.isBlank() && item.clockWhen <= 0L) View.GONE else View.VISIBLE
         replyBox.setText("")
         replyRow.visibility = if (item.onReply != null) View.VISIBLE else View.GONE
         actionRow.removeAllViews()
+        // Musik, timer, rekam, dan telepon berjalan: popup tetap terbuka setelah tombol ditekan
+        val keepOpen = idleMap.containsKey(item.key)
         for (a in item.actions) {
-            actionRow.addView(chip(a.label, a.color) {
+            actionRow.addView(chip(a.label, a.color, a.icon, a.badge) {
                 a.onClick()
-                if (item.kind != IslandKind.MUSIC) collapse()
+                if (!keepOpen) collapse()
             })
         }
         item.onMarkRead?.let { mark ->
-            actionRow.addView(chip("Tandai dibaca", Color.parseColor("#3A3A3C")) {
+            actionRow.addView(chip(
+                "Tandai dibaca", Color.parseColor("#3A3A3C"), R.drawable.ic_check, withLabel = true
+            ) {
                 mark()
                 collapse()
             })
         }
         actionRow.visibility = if (actionRow.childCount == 0) View.GONE else View.VISIBLE
+        ensureTicker()
     }
 
     private fun sendReply() {
@@ -484,7 +613,7 @@ class IslandView(private val ctx: Context) {
                 params.height = (fromH + (toH - fromH) * f).toInt()
                 content.alpha = if (showContent) startAlpha + (1f - startAlpha) * min(1f, f * 1.5f)
                 else startAlpha * max(0f, 1f - f * 2.5f)
-                mini.alpha = if (idleItem != null) 1f - content.alpha else 0f
+                mini.alpha = if (idleMap.isNotEmpty()) 1f - content.alpha else 0f
                 bg.cornerRadius = min(params.height / 2f, radius)
                 if (added) wm.updateViewLayout(root, params)
             }

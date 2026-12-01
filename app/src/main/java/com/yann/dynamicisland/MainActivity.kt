@@ -42,6 +42,8 @@ class MainActivity : Activity() {
         })
         layout.addView(button("Tes Notifikasi") { IslandNotificationListener.instance?.showDemo() })
         layout.addView(button("Tes Telepon") { IslandNotificationListener.instance?.showDemoCall() })
+        layout.addView(button("Tes Timer") { IslandNotificationListener.instance?.showDemoTimer() })
+        layout.addView(button("Tes Rekam") { IslandNotificationListener.instance?.showDemoRecord() })
 
         layout.addView(header("\nPill kecil"))
         slider(layout, "Lebar pill", Prefs.W, 60, 200, "dp", false)
@@ -49,7 +51,7 @@ class MainActivity : Activity() {
         slider(layout, "Jarak dari atas", Prefs.TOP, 0, 60, "dp", false)
 
         layout.addView(header("\nPopup persegi panjang (balas / kontrol musik)"))
-        layout.addView(TextView(this).apply { text = "Geser slider di bawah untuk lihat contoh popup. Tap popup untuk menutup." })
+        layout.addView(TextView(this).apply { text = "Geser slider di bawah untuk lihat contoh popup. Tap popup untuk menutup. Pill dengan musik, timer, rekam, atau telepon berjalan: sekali tap langsung membuka popup." })
         slider(layout, "Lebar popup", Prefs.EW, 260, 400, "dp", true)
         slider(layout, "Tinggi popup minimal", Prefs.PH, 80, 300, "dp", true)
         slider(layout, "Kebulatan sudut", Prefs.RAD, 8, 50, "dp", true)
@@ -108,7 +110,7 @@ class MainActivity : Activity() {
         val overlayOk = Settings.canDrawOverlays(this)
         val notifOk = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
             ?.contains(packageName) == true
-        status.text = "Overlay: ${if (overlayOk) "✅" else "❌"}\nAkses notifikasi: ${if (notifOk) "✅" else "❌"}"
+        status.text = "Overlay: ${if (overlayOk) "aktif" else "belum diizinkan"}\nAkses notifikasi: ${if (notifOk) "aktif" else "belum diizinkan"}"
         IslandNotificationListener.instance?.ensureIsland()
     }
 }

@@ -45,6 +45,9 @@ class IslandNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         instance = this
         ensureIsland()
+        try {
+            activeNotifications?.forEach { if (it.packageName != packageName) idleFrom(it) }
+        } catch (e: Exception) {}
         music = MusicWatcher(this, ComponentName(this, IslandNotificationListener::class.java)) { s, changed ->
             onMusic(s, changed)
         }.also { it.start() }
@@ -79,20 +82,18 @@ class IslandNotificationListener : NotificationListenerService() {
         ensureIsland()
         val isl = island ?: return
 
+        // Telepon berlangsung, timer, rekaman -> masuk pill (tap langsung buka popup)
+        if (idleFrom(sbn)) return
+
         // Telepon masuk
         if (n.category == Notification.CATEGORY_CALL) {
-            if (isIncomingCall(n)) {
-                val actions = n.actions?.map { a ->
-                    IslandAction(a.title?.toString() ?: "", callColor(a.title)) {
-                        try { a.actionIntent?.send() } catch (e: Exception) {}
-                    }
-                } ?: emptyList()
+            if (callType(n) == 1) {
                 isl.present(
                     IslandItem(
                         key = sbn.key, kind = IslandKind.CALL, icon = icon,
                         title = title ?: "Panggilan masuk",
                         text = if (text.isBlank()) "Panggilan masuk" else text,
-                        onOpen = openAction(sbn), actions = actions
+                        onOpen = openAction(sbn), actions = actionsFrom(n, IslandKind.CALL)
                     )
                 )
             }
@@ -103,6 +104,7 @@ class IslandNotificationListener : NotificationListenerService() {
         if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
         if (title == null) return
 
+        // Notifikasi biasa (WhatsApp dll): banner dulu, kotak balas baru muncul setelah diketuk
         isl.present(
             IslandItem(
                 key = sbn.key, kind = IslandKind.NOTIF, icon = icon,
@@ -118,16 +120,114 @@ class IslandNotificationListener : NotificationListenerService() {
         island?.remove(sbn.key)
     }
 
-    private fun isIncomingCall(n: Notification): Boolean {
-        if (Build.VERSION.SDK_INT >= 31 && n.extras.getInt(Notification.EXTRA_CALL_TYPE, 0) == 1) return true
-        return (n.actions?.size ?: 0) >= 2
+    /** 1 = masuk, 2 = sedang berlangsung, 0 = tidak diketahui. */
+    private fun callType(n: Notification): Int {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val t = n.extras.getInt(Notification.EXTRA_CALL_TYPE, 0)
+            if (t == 1 || t == 2) return t
+        }
+        if (n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)) return 2
+        if (n.fullScreenIntent != null) return 1
+        return if ((n.actions?.size ?: 0) >= 2) 1 else 0
     }
 
-    private fun callColor(title: CharSequence?): Int {
-        val answer = Regex("answer|accept|terima|angkat|jawab", RegexOption.IGNORE_CASE)
-        return if (answer.containsMatchIn(title ?: "")) Color.parseColor("#30D158")
-        else Color.parseColor("#FF453A")
+    private fun chronoWhen(n: Notification): Long =
+        if (n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)) n.`when` else 0L
+
+    private val recordRegex = Regex("record|rekam|merekam|perekam|voice ?memo", RegexOption.IGNORE_CASE)
+    private val clockPkgRegex = Regex("clock|timer|stopwatch|alarm", RegexOption.IGNORE_CASE)
+
+    /** Timer = hitung mundur / aplikasi jam; rekam = perekam suara / layar. Deteksi berdasarkan notifikasi. */
+    private fun ongoingKind(sbn: StatusBarNotification, title: String?, text: String): IslandKind? {
+        val e = sbn.notification.extras
+        val chrono = e.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER)
+        val down = e.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
+        if (chrono && down) return IslandKind.TIMER
+        if (recordRegex.containsMatchIn("${sbn.packageName} ${title ?: ""} $text")) return IslandKind.RECORD
+        if (chrono && clockPkgRegex.containsMatchIn(sbn.packageName)) return IslandKind.TIMER
+        return null
     }
+
+    /** Pasang item yang berjalan terus ke pill. true = notifikasi ini sudah ditangani. */
+    private fun idleFrom(sbn: StatusBarNotification): Boolean {
+        val isl = island ?: return false
+        val n = sbn.notification
+        val extras = n.extras
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+        val icon = appIcon(sbn.packageName)
+
+        if (n.category == Notification.CATEGORY_CALL) {
+            if (callType(n) != 2) return false
+            isl.setIdle(
+                IslandItem(
+                    key = sbn.key, kind = IslandKind.CALL, icon = icon,
+                    title = title ?: appLabel(sbn.packageName),
+                    text = if (text.isBlank()) "Sedang berbicara" else text,
+                    onOpen = openAction(sbn), actions = actionsFrom(n, IslandKind.CALL),
+                    clockWhen = chronoWhen(n)
+                )
+            )
+            return true
+        }
+
+        if (n.flags and Notification.FLAG_ONGOING_EVENT == 0) return false
+        if (n.category == Notification.CATEGORY_TRANSPORT) return false
+        val kind = ongoingKind(sbn, title, text) ?: return false
+        isl.setIdle(
+            IslandItem(
+                key = sbn.key, kind = kind, icon = icon,
+                title = title ?: appLabel(sbn.packageName), text = text,
+                onOpen = openAction(sbn), actions = actionsFrom(n, kind),
+                clockWhen = chronoWhen(n),
+                countDown = extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
+            )
+        )
+        return true
+    }
+
+    // ---------------- Tombol dari aksi notifikasi (ikon, bukan emoji) ----------------
+
+    private val dangerRe = Regex(
+        "\\b(stop|end|hang ?up|decline|reject|delete|reset|cancel|disconnect)\\b|hentikan|berhenti|selesai|akhiri|tutup|putus|tolak|hapus|batal",
+        RegexOption.IGNORE_CASE
+    )
+    private val stopRe = Regex("\\b(stop|end|finish)\\b|hentikan|berhenti|selesai|akhiri", RegexOption.IGNORE_CASE)
+    private val answerRe = Regex("answer|accept|terima|angkat|jawab", RegexOption.IGNORE_CASE)
+    private val pauseRe = Regex("\\bpause\\b|jeda", RegexOption.IGNORE_CASE)
+    private val playRe = Regex("\\b(resume|start|play)\\b|lanjut|mulai", RegexOption.IGNORE_CASE)
+
+    private fun actionColor(label: String): Int = when {
+        answerRe.containsMatchIn(label) -> Color.parseColor("#30D158")
+        dangerRe.containsMatchIn(label) -> Color.parseColor("#FF453A")
+        else -> Color.parseColor("#2C2C2E")
+    }
+
+    private fun iconFor(label: String, kind: IslandKind): Int = when {
+        kind == IslandKind.CALL -> when {
+            answerRe.containsMatchIn(label) -> R.drawable.ic_call
+            dangerRe.containsMatchIn(label) -> R.drawable.ic_call_end
+            else -> 0
+        }
+        stopRe.containsMatchIn(label) -> R.drawable.ic_stop
+        pauseRe.containsMatchIn(label) -> R.drawable.ic_pause
+        playRe.containsMatchIn(label) -> R.drawable.ic_play
+        else -> 0
+    }
+
+    private fun actionsFrom(n: Notification, kind: IslandKind): List<IslandAction> =
+        n.actions?.mapNotNull { a ->
+            val label = a.title?.toString().orEmpty()
+            if (label.isBlank()) return@mapNotNull null
+            IslandAction(label, actionColor(label), iconFor(label, kind)) {
+                try { a.actionIntent?.send() } catch (e: Exception) {}
+            }
+        } ?: emptyList()
+
+    private fun appLabel(pkg: String): String =
+        try {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        } catch (e: Exception) { pkg }
 
     // ---------------- Aksi: balas, tandai dibaca, buka ----------------
 
@@ -217,13 +317,16 @@ class IslandNotificationListener : NotificationListenerService() {
             onOpen = { launchApp(s.pkg) },
             playing = s.playing,
             actions = listOf(
-                IslandAction("⏮", gray) { c.transportControls.skipToPrevious() },
-                IslandAction("−10s", gray) { seekBy(c, -10_000L) },
-                IslandAction(if (s.playing) "⏸" else "▶", accent) {
+                IslandAction("Sebelumnya", gray, R.drawable.ic_prev) { c.transportControls.skipToPrevious() },
+                IslandAction("Mundur 10 detik", gray, R.drawable.ic_replay, "10") { seekBy(c, -10_000L) },
+                IslandAction(
+                    if (s.playing) "Jeda" else "Putar", accent,
+                    if (s.playing) R.drawable.ic_pause else R.drawable.ic_play
+                ) {
                     if (s.playing) c.transportControls.pause() else c.transportControls.play()
                 },
-                IslandAction("+10s", gray) { seekBy(c, 10_000L) },
-                IslandAction("⏭", gray) { c.transportControls.skipToNext() }
+                IslandAction("Maju 10 detik", gray, R.drawable.ic_forward, "10") { seekBy(c, 10_000L) },
+                IslandAction("Berikutnya", gray, R.drawable.ic_next) { c.transportControls.skipToNext() }
             )
         )
     }
@@ -232,7 +335,7 @@ class IslandNotificationListener : NotificationListenerService() {
 
     private fun demoItem() = IslandItem(
         key = "demo", kind = IslandKind.NOTIF, icon = appIcon(packageName),
-        title = "Yann", text = "Halo! Ini tes pill Dynamic Island 🏝️",
+        title = "Yann", text = "Halo! Ini tes pill Dynamic Island",
         onOpen = { toast("Buka aplikasi (tap 2x)") },
         onReply = { toast("Terkirim: $it") },
         onMarkRead = { toast("Ditandai dibaca") }
@@ -257,9 +360,45 @@ class IslandNotificationListener : NotificationListenerService() {
                 title = "Yann", text = "Panggilan masuk",
                 onOpen = { toast("Buka aplikasi telepon") },
                 actions = listOf(
-                    IslandAction("Tolak", Color.parseColor("#FF453A")) { toast("Ditolak") },
-                    IslandAction("Terima", Color.parseColor("#30D158")) { toast("Diterima") }
+                    IslandAction("Tolak", Color.parseColor("#FF453A"), R.drawable.ic_call_end) { toast("Ditolak") },
+                    IslandAction("Terima", Color.parseColor("#30D158"), R.drawable.ic_call) { toast("Diterima") }
                 )
+            )
+        )
+    }
+
+    /** Timer contoh 5 menit (hitung mundur). */
+    fun showDemoTimer() {
+        ensureIsland()
+        island?.setIdle(
+            IslandItem(
+                key = "demo_timer", kind = IslandKind.TIMER, icon = appIcon(packageName),
+                title = "Timer", text = "",
+                onOpen = { toast("Buka aplikasi jam") },
+                actions = listOf(
+                    IslandAction("Stop", Color.parseColor("#FF453A"), R.drawable.ic_stop) {
+                        island?.remove("demo_timer")
+                    }
+                ),
+                clockWhen = System.currentTimeMillis() + 5 * 60_000L, countDown = true
+            )
+        )
+    }
+
+    /** Rekaman contoh (hitung maju). */
+    fun showDemoRecord() {
+        ensureIsland()
+        island?.setIdle(
+            IslandItem(
+                key = "demo_record", kind = IslandKind.RECORD, icon = appIcon(packageName),
+                title = "Merekam suara", text = "",
+                onOpen = { toast("Buka aplikasi perekam") },
+                actions = listOf(
+                    IslandAction("Stop", Color.parseColor("#FF453A"), R.drawable.ic_stop) {
+                        island?.remove("demo_record")
+                    }
+                ),
+                clockWhen = System.currentTimeMillis()
             )
         )
     }
