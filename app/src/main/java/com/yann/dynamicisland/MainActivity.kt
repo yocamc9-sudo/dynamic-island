@@ -109,6 +109,12 @@ class MainActivity : Activity() {
         super.onResume()
         refreshBadges()
         IslandNotificationListener.instance?.ensureIsland()
+        IslandNotificationListener.instance?.setOutline(tab == 1)
+    }
+
+    override fun onPause() {
+        IslandNotificationListener.instance?.setOutline(false)
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -233,6 +239,7 @@ class MainActivity : Activity() {
     private fun select(i: Int) {
         if (i == tab) return
         tab = i
+        IslandNotificationListener.instance?.setOutline(i == 1)
         pages.forEachIndexed { idx, p ->
             p.animate().cancel()
             if (idx == i) {
@@ -452,10 +459,10 @@ class MainActivity : Activity() {
         card {
             section("Tampilan")
             toggle("Tampilkan status bar", Prefs.SB_ON)
-            toggle("Tampil di mode lanskap", Prefs.SB_LAND)
+            toggle("Selalu tampil di mode lanskap (mati = muncul sebentar saat ditarik dari atas)", Prefs.SB_LAND)
             toggle("Persen baterai", Prefs.SB_PCT)
             toggle("Warna otomatis (putih / hitam)", Prefs.SB_AUTO)
-            slider("Ukuran", Prefs.SB_SCALE, 70, 140, "%", false)
+            slider("Ukuran jam", Prefs.SB_SCALE, 60, 180, "%", false)
         }
         card {
             section("Jam")
@@ -464,11 +471,13 @@ class MainActivity : Activity() {
         }
         card {
             section("Sinyal")
+            slider("Ukuran sinyal", Prefs.SB_SSCALE, 60, 180, "%", false)
             slider("Jarak dari kanan", Prefs.SB_SX, 0, 250, "dp", false)
             slider("Jarak dari atas", Prefs.SB_SY, 0, 80, "dp", false)
         }
         card {
             section("Baterai")
+            slider("Ukuran baterai", Prefs.SB_BSCALE, 60, 180, "%", false)
             slider("Jarak dari kanan", Prefs.SB_BX, 0, 250, "dp", false)
             slider("Jarak dari atas", Prefs.SB_BY, 0, 80, "dp", false)
         }

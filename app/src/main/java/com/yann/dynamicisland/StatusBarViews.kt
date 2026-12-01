@@ -154,6 +154,12 @@ class SbSignalView(ctx: Context) : SbBase(ctx) {
             if (field != value) { field = value; invalidate() }
         }
 
+    /** Level sinyal SIM kedua (0..4), -1 = hanya satu SIM. Kalau ada, batang sinyal digambar 2 baris. */
+    var level2 = -1
+        set(value) {
+            if (field != value) { field = value; invalidate() }
+        }
+
     /** -1 = tidak pakai wifi, 0..3 = kuat sinyal wifi */
     var wifi = -1
         set(value) {
@@ -242,6 +248,21 @@ class SbSignalView(ctx: Context) : SbBase(ctx) {
         val base = height / 2f + u(6f)
         if (airplane) {
             drawPlane(canvas, planeWidth() / 2f, height / 2f)
+        } else if (level2 >= 0) {
+            // Dua SIM: dua baris batang kecil (SIM 1 di atas, SIM 2 di bawah)
+            val heights = floatArrayOf(2.6f, 4f, 5.4f, 6.8f)
+            val bw = u(3.2f)
+            val bases = floatArrayOf(height / 2f - u(1.2f), height / 2f + u(7.4f))
+            val levels = intArrayOf(level, level2)
+            for (row in 0 until 2) {
+                for (i in 0 until 4) {
+                    val x = i * (bw + u(1.6f))
+                    val hh = u(heights[i])
+                    bar.color = withAlpha(tint, if (i < levels[row]) 255 else 90)
+                    rect.set(x, bases[row] - hh, x + bw, bases[row])
+                    canvas.drawRoundRect(rect, u(0.8f), u(0.8f), bar)
+                }
+            }
         } else {
             val heights = floatArrayOf(4.5f, 7f, 9.5f, 12f)
             val bw = u(3.2f)

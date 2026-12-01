@@ -18,6 +18,7 @@ import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -64,10 +65,112 @@ class IslandView(private val ctx: Context) {
     /** Dipanggil tiap ukuran/posisi pill berubah (kiri, atas, kanan, bawah dalam px). Dipakai status bar untuk blur. */
     var onBounds: ((Int, Int, Int, Int) -> Unit)? = null
 
+    /** Posisi bulatan item kedua (px). Dipakai status bar supaya sinyal ikut blur. */
+    var onBubbleBounds: ((Int, Int, Int, Int) -> Unit)? = null
+
+    // Lanskap: 0 = potret, 1 = kamera di kiri, 2 = kamera di kanan.
+    // Pill kecil tetap di kamera; saat ditekan / ada notifikasi pindah ke atas.
+    private var sideRot = 0
+    private var lifted = false
+
+    private fun sideMode() = sideRot != 0 && state == State.COLLAPSED && !lifted
+
     private fun notifyBounds() {
-        val sw = android.content.res.Resources.getSystem().displayMetrics.widthPixels
-        val l = (sw - params.width) / 2
-        onBounds?.invoke(l, params.y, l + params.width, params.y + params.height)
+        val dm = android.content.res.Resources.getSystem().displayMetrics
+        val sw = dm.widthPixels
+        val sh = dm.heightPixels
+        if (sideMode()) {
+            val t = (sh - params.height) / 2
+            val l = if (sideRot == 1) params.x else sw - params.x - params.width
+            onBounds?.invoke(l, t, l + params.width, t + params.height)
+        } else {
+            val l = (sw - params.width) / 2
+            onBounds?.invoke(l, params.y, l + params.width, params.y + params.height)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun curRot(): Int {
+        val r = try { wm.defaultDisplay.rotation } catch (e: Exception) { Surface.ROTATION_0 }
+        return when (r) {
+            Surface.ROTATION_90 -> 1
+            Surface.ROTATION_270 -> 2
+            else -> 0
+        }
+    }
+
+    private fun placeNow() {
+        if (sideMode()) {
+            params.gravity = (if (sideRot == 1) Gravity.LEFT else Gravity.RIGHT) or Gravity.CENTER_VERTICAL
+            params.x = dp(Prefs.get(ctx, Prefs.TOP))
+            params.y = 0
+        } else {
+            params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            params.x = 0
+            params.y = dp(Prefs.get(ctx, Prefs.TOP))
+        }
+        if (added) { try { wm.updateViewLayout(root, params) } catch (_: Exception) {} }
+        notifyBounds()
+    }
+
+    /** Pill kecil menempel di kamera (lanskap) atau di atas (potret / sedang terangkat). */
+    private fun settleSide() {
+        if (!added || state != State.COLLAPSED) return
+        animator?.cancel()
+        if (sideMode()) {
+            params.width = collapsedH
+            params.height = baseW
+            mini.alpha = 0f
+        } else {
+            params.width = collapsedW
+            params.height = collapsedH
+            mini.alpha = if (idleMap.isNotEmpty()) 1f else 0f
+        }
+        bg.cornerRadius = min(min(params.width, params.height) / 2f, radius)
+        placeNow()
+        updateBubble(true)
+    }
+
+    /** Keluar dari posisi kamera: pill kembali ke atas sebelum melebar. */
+    private fun leaveSide() {
+        params.width = collapsedW
+        params.height = collapsedH
+        mini.alpha = if (idleMap.isNotEmpty()) 1f else 0f
+        bg.cornerRadius = min(min(params.width, params.height) / 2f, radius)
+        placeNow()
+    }
+
+    private val dropRunnable = Runnable {
+        if (lifted) { lifted = false; settleSide() }
+    }
+
+    /** Tekan pill kosong di lanskap: pindah ke atas sebentar. */
+    private fun lift() {
+        lifted = true
+        handler.removeCallbacks(dropRunnable)
+        settleSide()
+        handler.postDelayed(dropRunnable, 4000L)
+    }
+
+    private val rotPoll = object : Runnable {
+        override fun run() {
+            if (!added) return
+            val r = curRot()
+            if (r != sideRot) {
+                sideRot = r
+                lifted = false
+                if (state == State.COLLAPSED) settleSide() else placeNow()
+            }
+            handler.postDelayed(this, 600L)
+        }
+    }
+
+    /** Garis biru muda di sekeliling pill (tab Atur Posisi) supaya posisinya kelihatan. */
+    fun setOutline(on: Boolean) {
+        handler.post {
+            bg.setStroke(if (on) dp(2) else 0, Color.parseColor("#5AC8FA"))
+            root.invalidate()
+        }
     }
 
     private var wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -370,6 +473,8 @@ class IslandView(private val ctx: Context) {
             }
             if (state == State.FULL) {
                 collapse()
+            } else if (cur == null && sideMode()) {
+                lift()
             } else {
                 cur?.let { bind(it); openFull() }
             }
@@ -468,6 +573,7 @@ class IslandView(private val ctx: Context) {
     }
 
     private fun removeBubble() {
+        onBubbleBounds?.invoke(0, 0, 0, 0)
         if (bubbleAdded) {
             try { wm.removeView(bubbleRoot) } catch (_: Exception) {}
             bubbleAdded = false
@@ -476,7 +582,7 @@ class IslandView(private val ctx: Context) {
 
     /** Tampilkan bulatan di samping pill kalau ada item kedua dan pill sedang kecil. */
     private fun updateBubble(ignoreAnim: Boolean = false) {
-        if (!added || state != State.COLLAPSED) { removeBubble(); return }
+        if (!added || state != State.COLLAPSED || sideMode()) { removeBubble(); return }
         val sec = idleOrdered().getOrNull(1)
         if (sec == null) { removeBubble(); return }
         if (!ignoreAnim && animator?.isRunning == true) return
@@ -488,6 +594,11 @@ class IslandView(private val ctx: Context) {
         bubbleParams.height = d
         bubbleParams.x = collapsedW / 2 + dp(6) + d / 2
         bubbleParams.y = dp(Prefs.get(ctx, Prefs.TOP))
+        run {
+            val sw = android.content.res.Resources.getSystem().displayMetrics.widthPixels
+            val bl = sw / 2 + bubbleParams.x - d / 2
+            onBubbleBounds?.invoke(bl, bubbleParams.y, bl + d, bubbleParams.y + d)
+        }
         if (bubbleAdded) {
             wm.updateViewLayout(bubbleRoot, bubbleParams)
         } else {
@@ -627,13 +738,19 @@ class IslandView(private val ctx: Context) {
         }
         wm.addView(root, params)
         added = true
-        notifyBounds()
+        sideRot = curRot()
+        handler.removeCallbacks(rotPoll)
+        handler.postDelayed(rotPoll, 600L)
+        if (sideRot != 0 && state == State.COLLAPSED) settleSide() else notifyBounds()
     }
 
     fun hide() {
         handler.removeCallbacks(collapseRunnable)
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(uiTicker)
+        handler.removeCallbacks(rotPoll)
+        handler.removeCallbacks(dropRunnable)
+        lifted = false
         animator?.cancel()
         removeBubble()
         if (added) {
@@ -650,16 +767,17 @@ class IslandView(private val ctx: Context) {
     fun applySettings() {
         handler.post {
             if (!added) return@post
-            params.y = dp(Prefs.get(ctx, Prefs.TOP))
             applyMiniSizes()
             when (state) {
-                State.COLLAPSED -> { params.width = collapsedW; params.height = collapsedH }
+                State.COLLAPSED -> {
+                    if (sideMode()) { params.width = collapsedH; params.height = baseW }
+                    else { params.width = collapsedW; params.height = collapsedH }
+                }
                 State.BANNER -> params.width = expandedW
                 State.FULL -> { params.width = expandedW; params.height = fullHeight() }
             }
-            bg.cornerRadius = min(params.height / 2f, radius)
-            wm.updateViewLayout(root, params)
-            notifyBounds()
+            bg.cornerRadius = min(min(params.width, params.height) / 2f, radius)
+            placeNow()
             updateBubble(true)
         }
     }
@@ -768,10 +886,10 @@ class IslandView(private val ctx: Context) {
             )
         }
         if (animator?.isRunning != true) {
-            mini.alpha = if (m != null && state == State.COLLAPSED) 1f else 0f
+            mini.alpha = if (m != null && state == State.COLLAPSED && !sideMode()) 1f else 0f
         }
         // Ukuran pill menyesuaikan isi (musik / timer lebih lebar)
-        if (added && state == State.COLLAPSED && animator?.isRunning != true &&
+        if (added && state == State.COLLAPSED && !sideMode() && animator?.isRunning != true &&
             (params.width != collapsedW || params.height != collapsedH)
         ) {
             animateTo(collapsedW, collapsedH) { updateBubble(true) }
@@ -858,7 +976,11 @@ class IslandView(private val ctx: Context) {
     }
 
     private fun openBanner() {
+        val wasSide = sideMode()
+        lifted = false
+        handler.removeCallbacks(dropRunnable)
         state = State.BANNER
+        if (wasSide) leaveSide()
         updateBubble(true)
         setFocusable(false)
         hideKeyboard()
@@ -869,7 +991,11 @@ class IslandView(private val ctx: Context) {
 
     private fun openFull() {
         handler.removeCallbacks(collapseRunnable)
+        val wasSide = sideMode()
+        lifted = false
+        handler.removeCallbacks(dropRunnable)
         state = State.FULL
+        if (wasSide) leaveSide()
         updateBubble(true)
         body.maxLines = 3
         extra.visibility = View.VISIBLE
@@ -898,7 +1024,7 @@ class IslandView(private val ctx: Context) {
             cur = pendingItem ?: idleItem ?: cur
             pendingItem = null
             updateMini()
-            updateBubble(true)
+            settleSide()
         }
     }
 
@@ -920,7 +1046,7 @@ class IslandView(private val ctx: Context) {
                 content.alpha = if (showContent) startAlpha + (1f - startAlpha) * min(1f, f * 1.5f)
                 else startAlpha * max(0f, 1f - f * 2.5f)
                 mini.alpha = if (idleMap.isNotEmpty()) 1f - content.alpha else 0f
-                bg.cornerRadius = min(params.height / 2f, radius)
+                bg.cornerRadius = min(min(params.width, params.height) / 2f, radius)
                 if (added) { wm.updateViewLayout(root, params); notifyBounds() }
             }
             addListener(object : AnimatorListenerAdapter() {

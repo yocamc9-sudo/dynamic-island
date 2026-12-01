@@ -38,6 +38,7 @@ class IslandNotificationListener : NotificationListenerService() {
         if (island == null && (Settings.canDrawOverlays(this) || IslandAccessibilityService.instance != null)) {
             island = IslandView(this).also {
                 it.onBounds = { l, t, r, b -> statusBar?.setIslandRect(l, t, r, b) }
+                it.onBubbleBounds = { l, t, r, b -> statusBar?.setBubbleRect(l, t, r, b) }
                 it.show()
             }
         }
@@ -65,6 +66,12 @@ class IslandNotificationListener : NotificationListenerService() {
         ensureIsland()
         loadActive()
         music?.let { it.stop(); it.start() }
+    }
+
+    /** Garis biru muda di sekeliling pill supaya posisinya kelihatan saat di tab Atur Posisi. */
+    fun setOutline(on: Boolean) {
+        ensureIsland()
+        island?.setOutline(on)
     }
 
     fun applySettings() {

@@ -20,6 +20,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.telephony.PhoneStateListener
+import android.telephony.SubscriptionManager
 import android.telephony.SignalStrength
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyDisplayInfo
@@ -27,6 +28,7 @@ import android.telephony.TelephonyManager
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -59,6 +61,12 @@ class StatusBarOverlay(private val ctx: Context) {
     private var lastSample = 0L
     private var count = 0
     private val island = Rect()
+    private val bubble = Rect()
+    private val detector = View(ctx)
+    private var detectorAdded = false
+    private var sysBarVisible = false
+    private var revealUntil = 0L
+    private var lastRotate = 0L
 
     private fun dp(v: Int) = (v * Resources.getSystem().displayMetrics.density).toInt()
     private fun screenW() = Resources.getSystem().displayMetrics.widthPixels
@@ -68,7 +76,8 @@ class StatusBarOverlay(private val ctx: Context) {
     }
 
     private fun visibleNow() =
-        Prefs.get(ctx, Prefs.SB_ON) == 1 && (!isLandscape() || Prefs.get(ctx, Prefs.SB_LAND) == 1)
+        Prefs.get(ctx, Prefs.SB_ON) == 1 && (!isLandscape() || Prefs.get(ctx, Prefs.SB_LAND) == 1 ||
+            SystemClock.uptimeMillis() < revealUntil)
 
     // ====================== Siklus hidup ======================
 
@@ -95,6 +104,8 @@ class StatusBarOverlay(private val ctx: Context) {
             ).apply { gravity = Gravity.TOP or (if (it.end) Gravity.END else Gravity.START) }
         }
         applyPositions()
+        applyScales()
+        lastRotate = SystemClock.uptimeMillis()
         try {
             items.forEach { wm.addView(it.view, it.p) }
             added = true
@@ -103,6 +114,7 @@ class StatusBarOverlay(private val ctx: Context) {
             added = false
             return
         }
+        addDetector(type, flags)
         registerReceiver()
         registerTelephony()
         refreshAll()
@@ -118,6 +130,10 @@ class StatusBarOverlay(private val ctx: Context) {
             receiverOn = false
         }
         unregisterTelephony()
+        if (detectorAdded) {
+            try { wm.removeView(detector) } catch (_: Exception) {}
+            detectorAdded = false
+        }
         if (added) {
             items.forEach { try { wm.removeView(it.view) } catch (_: Exception) {} }
             added = false
@@ -127,14 +143,51 @@ class StatusBarOverlay(private val ctx: Context) {
 
     fun applySettings() {
         if (!added) return
-        val sc = Prefs.get(ctx, Prefs.SB_SCALE) / 100f
-        items.forEach { it.view.scaleF = sc }
+        applyScales()
         battery.showPct = Prefs.get(ctx, Prefs.SB_PCT) == 1
         applyPositions()
         updateVisibility()
         items.forEach { updateLayout(it) }
         updateBlur()
         requestSample(true)
+    }
+
+    private fun applyScales() {
+        clock.scaleF = Prefs.get(ctx, Prefs.SB_SCALE) / 100f
+        signal.scaleF = Prefs.get(ctx, Prefs.SB_SSCALE) / 100f
+        battery.scaleF = Prefs.get(ctx, Prefs.SB_BSCALE) / 100f
+    }
+
+    /**
+     * Jendela tipis 2dp di tepi atas (tidak bisa disentuh) yang hanya mendengar kapan status bar asli
+     * muncul. Di lanskap, status bar kita tersembunyi dan muncul sebentar saat status bar asli ditarik turun.
+     */
+    private fun addDetector(type: Int, flags: Int) {
+        detector.setOnApplyWindowInsetsListener { v, ins ->
+            handleInsets(ins)
+            v.onApplyWindowInsets(ins)
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, dp(2), type, flags, PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        try {
+            wm.addView(detector, lp)
+            detectorAdded = true
+        } catch (_: Exception) { detectorAdded = false }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun handleInsets(ins: WindowInsets) {
+        val vis = if (Build.VERSION.SDK_INT >= 30) ins.isVisible(WindowInsets.Type.statusBars())
+        else ins.systemWindowInsetTop > 0
+        val rising = vis && !sysBarVisible
+        sysBarVisible = vis
+        val now = SystemClock.uptimeMillis()
+        if (rising && isLandscape() && now - lastRotate > 1500L) {
+            revealUntil = now + 4000L
+            updateVisibility()
+            handler.postDelayed({ updateVisibility(); requestSample(true) }, 4100L)
+        }
     }
 
     private fun applyPositions() {
@@ -174,11 +227,20 @@ class StatusBarOverlay(private val ctx: Context) {
         }
     }
 
+    /** Bulatan item kedua di samping pill: kalau menyentuh sinyal / baterai, bagian itu ikut blur. */
+    fun setBubbleRect(l: Int, t: Int, r: Int, b: Int) {
+        bubble.set(l, t, r, b)
+        updateBlur()
+    }
+
     private fun updateBlur() {
         if (!added) return
         val zone = Rect(island).apply { inset(-dp(8), -dp(4)) }
+        val bzone = Rect(bubble).apply { inset(-dp(6), -dp(4)) }
         items.forEach {
-            val hit = !island.isEmpty && Rect.intersects(rectOf(it), zone)
+            val r = rectOf(it)
+            val hit = (!island.isEmpty && Rect.intersects(r, zone)) ||
+                (!bubble.isEmpty && Rect.intersects(r, bzone))
             it.view.setBlurred(hit)
         }
     }
@@ -220,6 +282,8 @@ class StatusBarOverlay(private val ctx: Context) {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
                 Intent.ACTION_CONFIGURATION_CHANGED -> {
+                    lastRotate = SystemClock.uptimeMillis()
+                    revealUntil = 0L
                     applySettings()
                 }
                 Intent.ACTION_SCREEN_ON -> requestSample(true)
@@ -415,6 +479,24 @@ class StatusBarOverlay(private val ctx: Context) {
             }
         } catch (_: Exception) {}
 
+        // Dua SIM: baca sinyal tiap SIM (butuh izin Phone State)
+        var level2 = -1
+        if (!airplane && hasPhonePerm() && Build.VERSION.SDK_INT >= 28) {
+            try {
+                val sm = ctx.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as SubscriptionManager
+                val subs = sm.activeSubscriptionInfoList?.sortedBy { it.simSlotIndex }
+                if (subs != null && subs.size >= 2) {
+                    val lv = subs.take(2).map { info ->
+                        try {
+                            tm.createForSubscriptionId(info.subscriptionId).signalStrength?.level ?: 0
+                        } catch (_: Exception) { 0 }
+                    }
+                    level = lv[0]
+                    level2 = lv[1]
+                }
+            } catch (_: Exception) {}
+        }
+
         var wifi = -1
         var net: String? = null
         try {
@@ -432,6 +514,7 @@ class StatusBarOverlay(private val ctx: Context) {
 
         signal.airplane = airplane
         signal.level = level.coerceIn(0, 4)
+        signal.level2 = if (level2 < 0) -1 else level2.coerceIn(0, 4)
         signal.wifi = wifi
         signal.net = net
     }
