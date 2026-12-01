@@ -145,11 +145,11 @@ class SbClockView(ctx: Context) : SbBase(ctx) {
     }
 }
 
-/** Batang sinyal + wifi. */
+/** Batang sinyal / ikon pesawat + wifi atau label jaringan (5G, 4G, ...). */
 class SbSignalView(ctx: Context) : SbBase(ctx) {
 
-    /** 0..4 */
-    var level = 4
+    /** 0..4 (sama dengan level sinyal asli HP) */
+    var level = 0
         set(value) {
             if (field != value) { field = value; invalidate() }
         }
@@ -158,9 +158,28 @@ class SbSignalView(ctx: Context) : SbBase(ctx) {
     var wifi = -1
         set(value) {
             if (field != value) {
-                val relayout = (field < 0) != (value < 0)
                 field = value
-                if (relayout) requestLayout()
+                requestLayout()
+                invalidate()
+            }
+        }
+
+    /** Label paket data (mis. "5G"), null = tidak pakai paket data. */
+    var net: String? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+                invalidate()
+            }
+        }
+
+    /** Mode pesawat: batang sinyal diganti ikon pesawat (wifi tetap tampil di sampingnya). */
+    var airplane = false
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
                 invalidate()
             }
         }
@@ -170,29 +189,72 @@ class SbSignalView(ctx: Context) : SbBase(ctx) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    }
     private val rect = RectF()
+    private val plane = Path()
 
     private fun barsWidth() = u(4 * 3.2f + 3 * 1.6f)
+    private fun planeWidth() = u(15f)
+    private fun leadWidth() = if (airplane) planeWidth() else barsWidth()
     private fun wifiWidth() = u(17f)
+    private fun netWidth(): Float {
+        val t = net ?: return 0f
+        label.textSize = u(14f)
+        return label.measureText(t)
+    }
 
     override fun onMeasure(w: Int, h: Int) {
-        val extra = if (wifi >= 0) u(5f) + wifiWidth() else 0f
-        setMeasuredDimension(ceil(barsWidth() + extra + u(1f)).toInt(), barH())
+        val extra = when {
+            wifi >= 0 -> u(5f) + wifiWidth()
+            net != null && !airplane -> u(4f) + netWidth()
+            else -> 0f
+        }
+        setMeasuredDimension(ceil(leadWidth() + extra + u(1f)).toInt(), barH())
+    }
+
+    private fun drawPlane(canvas: Canvas, cx: Float, cy: Float) {
+        val k = u(1f)
+        val pts = floatArrayOf(
+            7f, 0.8f, 8.1f, 2.2f, 8.1f, 5.2f, 13.5f, 8.6f, 13.5f, 10f, 8.1f, 8.4f,
+            8.1f, 11.6f, 9.8f, 12.9f, 9.8f, 13.8f, 7f, 13f, 4.2f, 13.8f, 4.2f, 12.9f,
+            5.9f, 11.6f, 5.9f, 8.4f, 0.5f, 10f, 0.5f, 8.6f, 5.9f, 5.2f, 5.9f, 2.2f
+        )
+        plane.reset()
+        var i = 0
+        while (i < pts.size) {
+            val x = (pts[i] - 7f) * k
+            val y = (pts[i + 1] - 7f) * k
+            if (i == 0) plane.moveTo(x, y) else plane.lineTo(x, y)
+            i += 2
+        }
+        plane.close()
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(45f)
+        bar.color = tint
+        canvas.drawPath(plane, bar)
+        canvas.restore()
     }
 
     override fun onDraw(canvas: Canvas) {
         val base = height / 2f + u(6f)
-        val heights = floatArrayOf(4.5f, 7f, 9.5f, 12f)
-        val bw = u(3.2f)
-        for (i in 0 until 4) {
-            val x = i * (bw + u(1.6f))
-            val hh = u(heights[i])
-            bar.color = withAlpha(tint, if (i < level) 255 else 90)
-            rect.set(x, base - hh, x + bw, base)
-            canvas.drawRoundRect(rect, u(1f), u(1f), bar)
+        if (airplane) {
+            drawPlane(canvas, planeWidth() / 2f, height / 2f)
+        } else {
+            val heights = floatArrayOf(4.5f, 7f, 9.5f, 12f)
+            val bw = u(3.2f)
+            for (i in 0 until 4) {
+                val x = i * (bw + u(1.6f))
+                val hh = u(heights[i])
+                bar.color = withAlpha(tint, if (i < level) 255 else 90)
+                rect.set(x, base - hh, x + bw, base)
+                canvas.drawRoundRect(rect, u(1f), u(1f), bar)
+            }
         }
         if (wifi >= 0) {
-            val cx = barsWidth() + u(5f) + wifiWidth() / 2f
+            val cx = leadWidth() + u(5f) + wifiWidth() / 2f
             val by = base
             arc.strokeWidth = u(2.1f)
             val radii = floatArrayOf(5.5f, 9f, 12.5f)
@@ -204,11 +266,16 @@ class SbSignalView(ctx: Context) : SbBase(ctx) {
             }
             bar.color = tint
             canvas.drawCircle(cx, by - u(0.8f), u(1.8f), bar)
+        } else if (net != null && !airplane) {
+            label.textSize = u(14f)
+            label.color = tint
+            val fm = label.fontMetrics
+            canvas.drawText(net!!, leadWidth() + u(4f), height / 2f - (fm.ascent + fm.descent) / 2f, label)
         }
     }
 }
 
-/** Baterai ala iOS: persen di dalam, hijau saat dicas, merah saat hampir habis. */
+/** Baterai ala iOS: badan terisi putih sebanding persen, angka di tengah (hitam), hijau saat dicas, merah saat hampir habis. */
 class SbBatteryView(ctx: Context) : SbBase(ctx) {
 
     var pct = 100
@@ -234,15 +301,16 @@ class SbBatteryView(ctx: Context) : SbBase(ctx) {
         textAlign = Paint.Align.CENTER
     }
     private val rect = RectF()
+    private val body = Path()
     private val bolt = Path()
 
     private fun boltExtra() = if (charging && showPct) u(9f) else 0f
-    private fun bodyW() = u(26f)
-    private fun bodyH() = u(12.5f)
+    private fun bodyW() = u(27f)
+    private fun bodyH() = u(13.5f)
 
     override fun onMeasure(w: Int, h: Int) {
         setMeasuredDimension(
-            ceil(boltExtra() + bodyW() + u(1f) + u(1.8f) + u(1f)).toInt(), barH()
+            ceil(boltExtra() + bodyW() + u(1.5f) + u(2f) + u(1f)).toInt(), barH()
         )
     }
 
@@ -267,56 +335,47 @@ class SbBatteryView(ctx: Context) : SbBase(ctx) {
             pct <= 20 -> red
             else -> tint
         }
+        val inverse = if (tint == Color.WHITE) Color.BLACK else Color.WHITE
+        val corner = u(4.4f)
 
-        // bingkai
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = u(1f)
-        paint.color = withAlpha(tint, 110)
-        rect.set(left + u(0.5f), top + u(0.5f), left + bw - u(0.5f), top + bh - u(0.5f))
-        canvas.drawRoundRect(rect, u(3.8f), u(3.8f), paint)
+        // badan (latar tembus pandang) = sisa baterai
+        paint.style = Paint.Style.FILL
+        paint.color = withAlpha(tint, 90)
+        rect.set(left, top, left + bw, top + bh)
+        canvas.drawRoundRect(rect, corner, corner, paint)
 
         // kepala baterai
-        paint.style = Paint.Style.FILL
-        paint.color = withAlpha(tint, 110)
-        rect.set(left + bw + u(1f), height / 2f - u(2.1f), left + bw + u(2.8f), height / 2f + u(2.1f))
-        canvas.drawRoundRect(rect, u(0.9f), u(0.9f), paint)
+        paint.color = withAlpha(tint, 100)
+        rect.set(left + bw + u(1.5f), height / 2f - u(2.2f), left + bw + u(3.3f), height / 2f + u(2.2f))
+        canvas.drawRoundRect(rect, u(1f), u(1f), paint)
 
-        // isi
-        val pad = u(1.6f)
-        val maxW = bw - pad * 2
-        val fw = max(u(3f), maxW * pct / 100f)
-        val fl = left + pad
-        val fr = fl + fw
+        // isi: putih sebanding persen, ujung kiri ikut lengkungan badan
+        val fw = max(u(4f), bw * pct / 100f)
+        canvas.save()
+        body.reset()
+        rect.set(left, top, left + bw, top + bh)
+        body.addRoundRect(rect, corner, corner, Path.Direction.CW)
+        canvas.clipPath(body)
         paint.color = fillColor
-        rect.set(fl, top + pad, fr, top + bh - pad)
-        canvas.drawRoundRect(rect, u(2.4f), u(2.4f), paint)
-
-        val onFill = if (fillColor == tint) (if (tint == Color.WHITE) Color.BLACK else Color.WHITE)
-        else if (fillColor == green) Color.BLACK else Color.WHITE
+        rect.set(left, top, left + fw, top + bh)
+        canvas.drawRect(rect, paint)
+        canvas.restore()
 
         if (showPct) {
-            text.textSize = u(9.5f)
+            text.textSize = u(11f)
             val s = pct.toString()
             val fm = text.fontMetrics
             val cx = left + bw / 2f
             val cy = height / 2f - (fm.ascent + fm.descent) / 2f
-            canvas.save()
-            canvas.clipRect(fl, 0f, fr, height.toFloat())
-            text.color = onFill
+            text.color = inverse
             canvas.drawText(s, cx, cy, text)
-            canvas.restore()
-            canvas.save()
-            canvas.clipRect(fr, 0f, left + bw, height.toFloat())
-            text.color = tint
-            canvas.drawText(s, cx, cy, text)
-            canvas.restore()
             if (charging) {
                 paint.color = green
                 boltPath(0f, height / 2f - u(5.5f), u(7.5f), u(11f))
                 canvas.drawPath(bolt, paint)
             }
         } else if (charging) {
-            paint.color = onFill
+            paint.color = inverse
             boltPath(left + bw / 2f - u(3.2f), height / 2f - u(4.2f), u(6.4f), u(8.4f))
             canvas.drawPath(bolt, paint)
         }

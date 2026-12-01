@@ -40,7 +40,7 @@ import kotlin.math.min
  *  - kecil (COLLAPSED), banner melebar (BANNER), popup lonjong ke bawah (FULL)
  *  - pill kecil saat ada musik / timer / rekam / telepon berjalan: tap 1x langsung buka popup kontrol
  *  - banner notifikasi: tap 1x baru buka popup (balas / tandai dibaca)
- *  - tap 2x  : buka aplikasinya
+ *  - tap 2x  : screenshot tanpa pill (banner notifikasi: buka aplikasinya)
  */
 class IslandView(private val ctx: Context) {
 
@@ -85,8 +85,8 @@ class IslandView(private val ctx: Context) {
     private val baseW get() = dp(Prefs.get(ctx, Prefs.W))
     // Pill melebar saat musik / timer berjalan (isi pill lebih lega)
     private val collapsedW get() = baseW + when (idleItem?.kind) {
-        IslandKind.MUSIC -> dp(46)
-        IslandKind.TIMER -> dp(54)
+        IslandKind.MUSIC -> dp(16)
+        IslandKind.TIMER -> dp(22)
         else -> 0
     }
     private val collapsedH get() = dp(Prefs.get(ctx, Prefs.H))
@@ -377,8 +377,14 @@ class IslandView(private val ctx: Context) {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            cur?.onOpen?.invoke()
-            collapse()
+            val acc = IslandAccessibilityService.instance
+            // Banner notifikasi atau layanan aksesibilitas mati: tetap buka aplikasinya
+            if (acc == null || state == State.BANNER) {
+                cur?.onOpen?.invoke()
+                collapse()
+            } else {
+                shootWithoutIsland(acc)
+            }
             return true
         }
 
@@ -814,6 +820,23 @@ class IslandView(private val ctx: Context) {
         if (isMusic) updateMusicUi()
         startUiTicker()
         ensureTicker()
+    }
+
+    /** Sembunyikan pill + bulatan, ambil screenshot sistem, lalu tampilkan lagi. */
+    private fun shootWithoutIsland(acc: IslandAccessibilityService) {
+        handler.removeCallbacks(collapseRunnable)
+        root.alpha = 0f
+        bubbleRoot.alpha = 0f
+        if (state != State.COLLAPSED) collapse()
+        handler.postDelayed({
+            try {
+                acc.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+            } catch (_: Exception) {}
+            handler.postDelayed({
+                root.alpha = 1f
+                bubbleRoot.alpha = 1f
+            }, 1300L)
+        }, 450L)
     }
 
     private fun sendReply() {

@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -18,6 +19,10 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.telephony.PhoneStateListener
+import android.telephony.SignalStrength
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyDisplayInfo
 import android.telephony.TelephonyManager
 import android.text.format.DateFormat
 import android.view.Gravity
@@ -99,6 +104,7 @@ class StatusBarOverlay(private val ctx: Context) {
             return
         }
         registerReceiver()
+        registerTelephony()
         refreshAll()
         updateVisibility()
         handler.post(tick)
@@ -111,6 +117,7 @@ class StatusBarOverlay(private val ctx: Context) {
             try { ctx.unregisterReceiver(receiver) } catch (_: Exception) {}
             receiverOn = false
         }
+        unregisterTelephony()
         if (added) {
             items.forEach { try { wm.removeView(it.view) } catch (_: Exception) {} }
             added = false
@@ -229,6 +236,7 @@ class StatusBarOverlay(private val ctx: Context) {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_CONFIGURATION_CHANGED)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
         }
         try {
@@ -242,7 +250,10 @@ class StatusBarOverlay(private val ctx: Context) {
         override fun run() {
             if (!added) return
             refreshTime()
-            if (count % 3 == 0) { refreshSignal(); refreshDnd(); refreshBattery() }
+            if (count % 3 == 0) {
+                if (Build.VERSION.SDK_INT >= 31 && !displayOk && hasPhonePerm()) registerTelephony()
+                refreshSignal(); refreshDnd(); refreshBattery()
+            }
             if (count % 2 == 0) { updateVisibility(); requestSample(false) }
             count++
             handler.postDelayed(this, 1000L)
@@ -280,27 +291,148 @@ class StatusBarOverlay(private val ctx: Context) {
         } catch (_: Exception) {}
     }
 
+    // ====================== Sinyal asli, paket data, wifi, mode pesawat ======================
+
+    private var sigLevel = -1            // level sinyal asli 0..4 dari HP (-1 = belum diketahui)
+    private var overrideType = 0         // TelephonyDisplayInfo.overrideNetworkType (3/4 = 5G NSA)
+    private var displayOk = false        // callback tipe jaringan berhasil didaftarkan
+    private var teleCb: Any? = null
+    private var legacy: PhoneStateListener? = null
+
+    private fun hasPhonePerm() =
+        ctx.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+
     @Suppress("DEPRECATION")
-    private fun refreshSignal() {
-        var level = 4
+    private fun registerTelephony() {
+        unregisterTelephony()
+        val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
         try {
-            val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-            if (tm.simState != TelephonyManager.SIM_STATE_READY) {
-                level = 0
-            } else if (Build.VERSION.SDK_INT >= 28) {
-                tm.signalStrength?.let { level = it.level }
+            if (Build.VERSION.SDK_INT >= 28) tm.signalStrength?.let { sigLevel = it.level }
+        } catch (_: Exception) {}
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                registerCallback31(tm)
+            } else {
+                val l = object : PhoneStateListener() {
+                    override fun onSignalStrengthsChanged(s: SignalStrength) {
+                        sigLevel = s.level
+                        handler.post { refreshSignal() }
+                    }
+                }
+                tm.listen(l, PhoneStateListener.LISTEN_SIGNAL_STRENGTHS)
+                legacy = l
             }
         } catch (_: Exception) {}
+    }
+
+    @android.annotation.TargetApi(31)
+    private fun registerCallback31(tm: TelephonyManager) {
+        // Dengan izin READ_PHONE_STATE kita juga tahu tipe jaringan (5G NSA); tanpa izin hanya sinyal
+        try {
+            val c = object : TelephonyCallback(),
+                TelephonyCallback.SignalStrengthsListener,
+                TelephonyCallback.DisplayInfoListener {
+                override fun onSignalStrengthsChanged(s: SignalStrength) {
+                    sigLevel = s.level
+                    handler.post { refreshSignal() }
+                }
+                override fun onDisplayInfoChanged(t: TelephonyDisplayInfo) {
+                    overrideType = t.overrideNetworkType
+                    handler.post { refreshSignal() }
+                }
+            }
+            tm.registerTelephonyCallback(ctx.mainExecutor, c)
+            teleCb = c
+            displayOk = true
+        } catch (e: SecurityException) {
+            displayOk = false
+            val c = object : TelephonyCallback(), TelephonyCallback.SignalStrengthsListener {
+                override fun onSignalStrengthsChanged(s: SignalStrength) {
+                    sigLevel = s.level
+                    handler.post { refreshSignal() }
+                }
+            }
+            tm.registerTelephonyCallback(ctx.mainExecutor, c)
+            teleCb = c
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unregisterTelephony() {
+        val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                (teleCb as? TelephonyCallback)?.let { tm.unregisterTelephonyCallback(it) }
+            } else {
+                legacy?.let { tm.listen(it, PhoneStateListener.LISTEN_NONE) }
+            }
+        } catch (_: Exception) {}
+        teleCb = null
+        legacy = null
+        displayOk = false
+    }
+
+    private fun netLabel(tm: TelephonyManager, caps: NetworkCapabilities): String {
+        var t = TelephonyManager.NETWORK_TYPE_UNKNOWN
+        var known = false
+        try {
+            t = tm.dataNetworkType
+            known = true
+        } catch (_: SecurityException) {}
+        if (!known || t == TelephonyManager.NETWORK_TYPE_UNKNOWN) {
+            // Tanpa izin: tebak dari kecepatan unduh jaringan
+            return if (caps.linkDownstreamBandwidthKbps >= 150_000) "5G" else "4G"
+        }
+        // overrideNetworkType 3 = NR_NSA, 4 = NR_ADVANCED (5G di atas jaringan LTE)
+        if (overrideType == 3 || overrideType == 4) return "5G"
+        return when (t) {
+            TelephonyManager.NETWORK_TYPE_NR -> "5G"
+            TelephonyManager.NETWORK_TYPE_LTE -> "4G"
+            TelephonyManager.NETWORK_TYPE_HSPAP, TelephonyManager.NETWORK_TYPE_HSPA,
+            TelephonyManager.NETWORK_TYPE_HSDPA, TelephonyManager.NETWORK_TYPE_HSUPA,
+            TelephonyManager.NETWORK_TYPE_UMTS, TelephonyManager.NETWORK_TYPE_TD_SCDMA,
+            TelephonyManager.NETWORK_TYPE_EVDO_0, TelephonyManager.NETWORK_TYPE_EVDO_A,
+            TelephonyManager.NETWORK_TYPE_EVDO_B, TelephonyManager.NETWORK_TYPE_EHRPD -> "3G"
+            TelephonyManager.NETWORK_TYPE_EDGE, TelephonyManager.NETWORK_TYPE_GPRS,
+            TelephonyManager.NETWORK_TYPE_CDMA, TelephonyManager.NETWORK_TYPE_1xRTT,
+            TelephonyManager.NETWORK_TYPE_GSM -> "E"
+            else -> "4G"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun refreshSignal() {
+        val airplane = try {
+            Settings.Global.getInt(ctx.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+        } catch (_: Exception) { false }
+
+        val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+        var level = 0
+        try {
+            if (!airplane && tm.simState == TelephonyManager.SIM_STATE_READY) {
+                if (sigLevel < 0 && Build.VERSION.SDK_INT >= 28) tm.signalStrength?.let { sigLevel = it.level }
+                level = if (sigLevel >= 0) sigLevel else 0
+            }
+        } catch (_: Exception) {}
+
         var wifi = -1
+        var net: String? = null
         try {
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                val w = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                wifi = WifiManager.calculateSignalLevel(w.connectionInfo.rssi, 4)
+            if (caps != null) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    val w = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                    wifi = WifiManager.calculateSignalLevel(w.connectionInfo.rssi, 4)
+                } else if (!airplane && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                    net = netLabel(tm, caps)
+                }
             }
         } catch (_: Exception) {}
+
+        signal.airplane = airplane
         signal.level = level.coerceIn(0, 4)
         signal.wifi = wifi
+        signal.net = net
     }
 }

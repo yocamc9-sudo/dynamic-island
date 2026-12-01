@@ -57,6 +57,13 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
 
+        // Izin baca tipe jaringan supaya status bar bisa menampilkan 5G / 4G dengan tepat
+        if (android.os.Build.VERSION.SDK_INT >= 23 &&
+            checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.READ_PHONE_STATE), 77)
+        }
+
         pages.add(buildHome())
         pages.add(buildPosition())
         pages.add(buildStatus())
